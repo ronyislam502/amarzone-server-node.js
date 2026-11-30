@@ -4,6 +4,7 @@
  * Enforces strict input validation using Zod for all AI endpoints.
  */
 
+import net from "net";
 import { z } from "zod";
 import { DASHBOARD_FOCUS_AREAS } from "./ai.constant";
 
@@ -11,16 +12,86 @@ import { DASHBOARD_FOCUS_AREAS } from "./ai.constant";
 // 1. PRODUCT CONTENT GENERATOR VALIDATION
 // ==========================================
 
+const MAX_BASE64_IMAGE_CHARS = 14 * 1024 * 1024; // ~10MB decoded binary ceiling
+
 const productSpecificationSchema = z.object({
   key: z.string({ required_error: "Specification key is required" }).min(1),
   value: z.string({ required_error: "Specification value is required" }).min(1),
 });
 
+const isPublicHttpUrl = (rawUrl: string): boolean => {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (
+      !host ||
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal")
+    ) {
+      return false;
+    }
+
+    const ipVersion = net.isIP(host);
+    if (ipVersion === 4) {
+      const [a, b] = host.split(".").map(Number);
+      if (
+        a === 10 ||
+        a === 127 ||
+        a === 0 ||
+        (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168)
+      ) {
+        return false;
+      }
+    } else if (ipVersion === 6) {
+      if (
+        host === "::1" ||
+        host.startsWith("fe80:") ||
+        host.startsWith("fc") ||
+        host.startsWith("fd")
+      ) {
+        return false;
+      }
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const isValidImageInput = (value: string): boolean => {
+  const trimmed = value.trim();
+  if (trimmed.startsWith("data:")) {
+    return (
+      trimmed.length <= MAX_BASE64_IMAGE_CHARS &&
+      /^data:image\/(jpeg|jpg|png|webp|gif|avif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)
+    );
+  }
+  return isPublicHttpUrl(trimmed);
+};
+
+const imageInputSchema = z
+  .string()
+  .min(1)
+  .refine(isValidImageInput, {
+    message:
+      "Image must be a valid public http(s) URL or JPEG/PNG/WEBP/GIF/AVIF base64 data URI under 10MB.",
+  });
+
 const generateProductContentValidationSchema = z.object({
   body: z
     .object({
-      imageUrl: z.string().optional(),
-      image: z.string().optional(),
+      imageUrl: imageInputSchema.optional(),
+      image: imageInputSchema.optional(),
+      imageUrls: z.array(imageInputSchema).max(4).optional(),
       title: z
         .string()
         .min(2, "Product title must be at least 2 characters")
@@ -43,14 +114,19 @@ const generateProductContentValidationSchema = z.object({
       targetAudience: z.string().max(200).optional(),
       tone: z.string().max(50).optional(),
       keywords: z.array(z.string().min(1)).optional(),
+      bypassCache: z.boolean().optional(),
     })
     .refine(
       (data) => {
-        // If image is supplied, manual text inputs are completely optional
-        if (data.imageUrl || data.image) {
+        // If at least one image is supplied, manual text inputs are optional
+        if (
+          data.imageUrl ||
+          data.image ||
+          (Array.isArray(data.imageUrls) && data.imageUrls.length > 0)
+        ) {
           return true;
         }
-        // Otherwise, enforce existing required text fields
+        // Otherwise, preserve existing required text fields contract
         return Boolean(data.title && data.category && data.brand && data.features);
       },
       {

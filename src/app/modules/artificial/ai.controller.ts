@@ -3,20 +3,18 @@ import httpStatus from "http-status";
 import catchAsync from "../../utilities/catchAsync";
 import sendResponse from "../../utilities/sendResponse";
 import { AiServices } from "./ai.service";
-import { TImageFiles } from "../../interface/image.interface";
 import { TProductContentInput } from "./ai.interface";
+import { extractUploadedImagePaths } from "./ai.middleware";
 
 const generateProductContent = catchAsync(async (req, res) => {
-  const files = req.files as TImageFiles | undefined;
-  const file =
-    req.file ||
-    files?.images?.[0] ||
-    files?.image?.[0] ||
-    (files as any)?.file?.[0];
+  const uploadedPaths = extractUploadedImagePaths(req);
+  const existingUrls = Array.isArray(req.body?.imageUrls) ? req.body.imageUrls : [];
+  const combinedUrls = Array.from(new Set([...uploadedPaths, ...existingUrls])).slice(0, 4);
 
   const payload: TProductContentInput = {
     ...req.body,
-    ...(file?.path && !req.body.imageUrl ? { imageUrl: file.path } : {}),
+    ...(uploadedPaths[0] && !req.body.imageUrl ? { imageUrl: uploadedPaths[0] } : {}),
+    ...(combinedUrls.length > 0 ? { imageUrls: combinedUrls } : {}),
   };
 
   const result = await AiServices.generateProductContent(payload);

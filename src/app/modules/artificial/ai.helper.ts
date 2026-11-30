@@ -1,8 +1,8 @@
 /**
  * Artificial Intelligence Helper Functions
  *
- * Provides data transformation, output parsing, markdown extraction,
- * JSON recovery, and sanitization utilities.
+ * Provides data transformation, output parsing, JSON recovery,
+ * and sanitization utilities across all AI endpoints.
  */
 
 import httpStatus from "http-status";
@@ -12,6 +12,7 @@ import {
   TProductContentOutput,
   TShoppingAssistantOutput,
   TDashboardInsightsOutput,
+  TVisualProductAnalysis,
 } from "./ai.interface";
 
 /**
@@ -35,7 +36,8 @@ const sanitizeInput = <T = any>(input: T): T => {
 };
 
 /**
- * Safely parse JSON strings from LLM responses, stripping code fences and fixing minor syntax issues.
+ * Safely parse JSON strings from LLM responses, stripping code fences, thought tags,
+ * and repairing minor truncation when needed.
  */
 const safeJsonParse = <T = any>(rawText: string): T => {
   if (!rawText || rawText.trim() === "") {
@@ -60,7 +62,7 @@ const safeJsonParse = <T = any>(rawText: string): T => {
   // 3. Try standard parsing
   try {
     return JSON.parse(cleaned) as T;
-  } catch (firstError) {
+  } catch {
     // 4. Try greedy curly braces extraction
     const firstBrace = cleaned.indexOf("{");
     const lastBrace = cleaned.lastIndexOf("}");
@@ -69,61 +71,57 @@ const safeJsonParse = <T = any>(rawText: string): T => {
       try {
         return JSON.parse(potentialJson) as T;
       } catch {
-        // Attempt trailing comma / newline fixes
         try {
           const sanitized = potentialJson
             .replace(/,\s*}/g, "}")
             .replace(/,\s*]/g, "]");
           return JSON.parse(sanitized) as T;
         } catch {
-          // continue
+          // continue to repair
         }
       }
     }
 
-    // 5. Try repair truncated JSON (closing unclosed quotes, brackets, and braces)
+    // 5. Attempt repair of truncated JSON
     if (firstBrace !== -1) {
       let partial = cleaned.substring(firstBrace);
-      // If it ended abruptly in a string, close quote
       const quoteCount = (partial.match(/(?<!\\)"/g) || []).length;
       if (quoteCount % 2 !== 0) {
         partial += '"';
       }
-      // Remove trailing commas or dangling keys
       partial = partial.replace(/,\s*("[^"]*"\s*:\s*)?$/, "");
-      // Count unclosed braces and brackets
+
       let openBrackets = 0;
       let openBraces = 0;
       let inString = false;
       for (let i = 0; i < partial.length; i++) {
         const char = partial[i];
-        if (char === '"' && (i === 0 || partial[i - 1] !== '\\')) {
+        if (char === '"' && (i === 0 || partial[i - 1] !== "\\")) {
           inString = !inString;
         }
         if (!inString) {
-          if (char === '[') openBrackets++;
-          else if (char === ']') openBrackets = Math.max(0, openBrackets - 1);
-          else if (char === '{') openBraces++;
-          else if (char === '}') openBraces = Math.max(0, openBraces - 1);
+          if (char === "[") openBrackets++;
+          else if (char === "]") openBrackets = Math.max(0, openBrackets - 1);
+          else if (char === "{") openBraces++;
+          else if (char === "}") openBraces = Math.max(0, openBraces - 1);
         }
       }
       while (openBrackets > 0) {
-        partial += ']';
+        partial += "]";
         openBrackets--;
       }
       while (openBraces > 0) {
-        partial += '}';
+        partial += "}";
         openBraces--;
       }
 
       try {
         return JSON.parse(partial) as T;
       } catch {
-        // fallback
+        // exhausted repair attempts
       }
     }
 
-    console.error("[AiHelper.safeJsonParse] JSON Parsing Error on text:", rawText);
     throw new AppError(
       httpStatus.UNPROCESSABLE_ENTITY,
       `${AI_ERROR_MESSAGES.PARSING_FAILED}: Invalid JSON structure received from model.`
@@ -131,40 +129,158 @@ const safeJsonParse = <T = any>(rawText: string): T => {
   }
 };
 
+const cleanNullableText = (val: unknown): string | null => {
+  if (typeof val !== "string") return null;
+  const trimmed = val.trim();
+  if (
+    !trimmed ||
+    /^(null|none|unknown|n\/a|unverified|generic|not\s+(?:specified|verified|available|applicable))$/i.test(
+      trimmed
+    )
+  ) {
+    return null;
+  }
+  return trimmed;
+};
+
+const cleanUniqueStringList = (arr: unknown, maxItems = 25): string[] => {
+  if (!Array.isArray(arr)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of arr) {
+    if (typeof item !== "string" && typeof item !== "number") continue;
+    const text = String(item).trim();
+    const key = text.toLowerCase();
+    if (!text || seen.has(key) || /^(null|none|n\/a|unknown|unverified)$/i.test(text)) {
+      continue;
+    }
+    seen.add(key);
+    out.push(text);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+};
+
+/**
+ * Validate and sanitize Stage 1 Visual Product Analysis output
+ */
+const sanitizeVisualProductAnalysis = (raw: any): TVisualProductAnalysis => {
+  const confidence =
+    raw?.confidence === "high" ||
+    raw?.confidence === "medium" ||
+    raw?.confidence === "low"
+      ? raw.confidence
+      : "medium";
+
+  const productType =
+    typeof raw?.productType === "string" && raw.productType.trim() !== ""
+      ? raw.productType.trim()
+      : "Marketplace Product";
+
+  const visibleBrand = cleanNullableText(raw?.visibleBrand);
+  const visibleModel = cleanNullableText(raw?.visibleModel);
+  const productNameClues = cleanUniqueStringList(raw?.productNameClues, 8);
+  const visibleText = cleanUniqueStringList(raw?.visibleText, 15);
+  const colors = cleanUniqueStringList(raw?.colors, 8);
+  const appearance = cleanUniqueStringList(raw?.appearance, 12);
+  const shapeAndDesign = cleanUniqueStringList(raw?.shapeAndDesign, 10);
+  const distinguishingCharacteristics = cleanUniqueStringList(
+    raw?.distinguishingCharacteristics,
+    10
+  );
+  const visuallyIdentifiedMaterials = cleanUniqueStringList(
+    raw?.visuallyIdentifiedMaterials,
+    10
+  );
+  const visuallyIdentifiedFeatures = cleanUniqueStringList(
+    raw?.visuallyIdentifiedFeatures,
+    12
+  );
+
+  let searchQueries = cleanUniqueStringList(raw?.searchQueries, 6);
+  if (searchQueries.length === 0) {
+    const fallbackQuery = [
+      visibleBrand,
+      visibleModel,
+      productNameClues[0],
+      productType,
+      colors[0],
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+    if (fallbackQuery) {
+      searchQueries = [fallbackQuery];
+    }
+  }
+
+  return {
+    productType,
+    visibleBrand,
+    visibleModel,
+    productNameClues,
+    visibleText,
+    appearance: appearance.length > 0 ? appearance : shapeAndDesign,
+    shapeAndDesign: shapeAndDesign.length > 0 ? shapeAndDesign : appearance,
+    colors,
+    distinguishingCharacteristics,
+    visuallyIdentifiedMaterials,
+    visuallyIdentifiedFeatures,
+    estimatedDepartment: cleanNullableText(raw?.estimatedDepartment) || undefined,
+    estimatedCategory: cleanNullableText(raw?.estimatedCategory) || undefined,
+    searchQueries,
+    confidence,
+    notes: cleanNullableText(raw?.notes) || undefined,
+  };
+};
+
 /**
  * Validate and sanitize Product Content Generator Output
+ * Preserves all legacy Amarzone fields for full backward compatibility.
  */
 const sanitizeProductContentOutput = (raw: any): TProductContentOutput => {
-  const cleanString = (val: any, fallback = ""): string =>
+  const cleanString = (val: unknown, fallback = ""): string =>
     typeof val === "string" && val.trim() !== "" ? val.trim() : fallback;
 
-  const cleanStringArray = (arr: any): string[] =>
-    Array.isArray(arr)
-      ? arr.map((item: any) => String(item).trim()).filter(Boolean)
-      : [];
+  const cleanSpecsRecord = (obj: unknown): Record<string, string> => {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      const key = String(k).trim();
+      const val =
+        typeof v === "string" || typeof v === "number" ? String(v).trim() : "";
+      if (
+        key &&
+        val &&
+        !/^(null|none|n\/a|unknown|unverified|not specified)$/i.test(val)
+      ) {
+        out[key] = val;
+      }
+    }
+    return out;
+  };
 
   const title = cleanString(
     raw?.title,
     cleanString(raw?.seoTitle, "Marketplace Product")
   );
-
   const brand = cleanString(raw?.brand, "Generic");
 
-  // Consolidate features, supporting raw.features or raw.bulletFeatures fallback
   const rawFeatures =
     Array.isArray(raw?.features) && raw.features.length > 0
       ? raw.features
       : raw?.bulletFeatures;
-  const features = cleanStringArray(rawFeatures);
-
-  const tags = cleanStringArray(raw?.tags);
-  const keywords = cleanStringArray(raw?.keywords);
+  const features = cleanUniqueStringList(rawFeatures, 12);
+  const highlights = cleanUniqueStringList(raw?.highlights, 6);
+  const tags = cleanUniqueStringList(raw?.tags, 15).map((t) =>
+    t.toLowerCase().replace(/^#/, "")
+  );
+  const keywords = cleanUniqueStringList(raw?.keywords, 20);
 
   const suggestedDepartment = cleanString(
     raw?.suggestedDepartment,
     cleanString(raw?.department, "General")
   );
-
   const suggestedCategory = cleanString(
     raw?.suggestedCategory,
     cleanString(raw?.category, "General")
@@ -174,25 +290,45 @@ const sanitizeProductContentOutput = (raw: any): TProductContentOutput => {
     raw?.shortDescription,
     cleanString(raw?.description, "")
   );
-
   const longDescription = cleanString(
     raw?.longDescription,
     cleanString(raw?.description, shortDescription)
   );
+  const seoTitle = cleanString(raw?.seoTitle, title);
+  const seoDescription = cleanString(raw?.seoDescription, shortDescription);
+  const imageUrl = cleanNullableText(raw?.imageUrl) || undefined;
 
-  const seoTitle = cleanString(
-    raw?.seoTitle,
-    cleanString(raw?.title, title)
+  const specifications = cleanSpecsRecord(raw?.specifications);
+  const materials = cleanUniqueStringList(raw?.materials, 10);
+  const dimensions = cleanNullableText(raw?.dimensions);
+  const weight = cleanNullableText(raw?.weight);
+  const colorOptions = cleanUniqueStringList(raw?.colorOptions, 10);
+  const compatibility = cleanUniqueStringList(raw?.compatibility, 10);
+  const packageContents = cleanUniqueStringList(raw?.packageContents, 12);
+  const unverifiedOrMissingDetails = cleanUniqueStringList(
+    raw?.unverifiedOrMissingDetails,
+    20
   );
 
-  const seoDescription = cleanString(
-    raw?.seoDescription,
-    shortDescription
-  );
-
-  const imageUrl =
-    typeof raw?.imageUrl === "string" && raw.imageUrl.trim() !== ""
-      ? raw.imageUrl.trim()
+  const verifiedRaw = raw?.verifiedDetails;
+  const verifiedDetails =
+    verifiedRaw && typeof verifiedRaw === "object"
+      ? {
+          matchStatus: verifiedRaw.matchStatus || "unverified",
+          title: cleanNullableText(verifiedRaw.title),
+          brand: cleanNullableText(verifiedRaw.brand),
+          model: cleanNullableText(verifiedRaw.model),
+          description: cleanNullableText(verifiedRaw.description),
+          features: cleanUniqueStringList(verifiedRaw.features, 12),
+          specifications: cleanSpecsRecord(verifiedRaw.specifications),
+          materials: cleanUniqueStringList(verifiedRaw.materials, 10),
+          dimensions: cleanNullableText(verifiedRaw.dimensions),
+          weight: cleanNullableText(verifiedRaw.weight),
+          colorOptions: cleanUniqueStringList(verifiedRaw.colorOptions, 10),
+          compatibility: cleanUniqueStringList(verifiedRaw.compatibility, 10),
+          packageContents: cleanUniqueStringList(verifiedRaw.packageContents, 12),
+          sources: Array.isArray(verifiedRaw.sources) ? verifiedRaw.sources : [],
+        }
       : undefined;
 
   return {
@@ -200,6 +336,7 @@ const sanitizeProductContentOutput = (raw: any): TProductContentOutput => {
     brand,
     features,
     bulletFeatures: features,
+    ...(highlights.length > 0 ? { highlights } : {}),
     tags,
     suggestedDepartment,
     suggestedCategory,
@@ -212,6 +349,17 @@ const sanitizeProductContentOutput = (raw: any): TProductContentOutput => {
     department: suggestedDepartment,
     category: suggestedCategory,
     description: shortDescription,
+    ...(Object.keys(specifications).length > 0 ? { specifications } : {}),
+    ...(materials.length > 0 ? { materials } : {}),
+    ...(dimensions !== null ? { dimensions } : {}),
+    ...(weight !== null ? { weight } : {}),
+    ...(colorOptions.length > 0 ? { colorOptions } : {}),
+    ...(compatibility.length > 0 ? { compatibility } : {}),
+    ...(packageContents.length > 0 ? { packageContents } : {}),
+    ...(verifiedDetails ? { verifiedDetails } : {}),
+    ...(unverifiedOrMissingDetails.length > 0
+      ? { unverifiedOrMissingDetails }
+      : {}),
   };
 };
 
@@ -220,33 +368,44 @@ const sanitizeProductContentOutput = (raw: any): TProductContentOutput => {
  */
 const sanitizeShoppingAssistantOutput = (raw: any): TShoppingAssistantOutput => {
   return {
-    reply: typeof raw?.reply === "string" ? raw.reply.trim() : "How may I assist your shopping today?",
+    reply:
+      typeof raw?.reply === "string"
+        ? raw.reply.trim()
+        : "How may I assist your shopping today?",
     intent: raw?.intent || "general_inquiry",
     extractedCriteria: raw?.extractedCriteria
       ? {
-        category: raw.extractedCriteria.category || undefined,
-        minPrice: typeof raw.extractedCriteria.minPrice === "number" ? raw.extractedCriteria.minPrice : undefined,
-        maxPrice: typeof raw.extractedCriteria.maxPrice === "number" ? raw.extractedCriteria.maxPrice : undefined,
-        currency: raw.extractedCriteria.currency || "USD",
-        brand: raw.extractedCriteria.brand || undefined,
-        keywords: Array.isArray(raw.extractedCriteria.keywords) ? raw.extractedCriteria.keywords : [],
-        keyAttributes: raw.extractedCriteria.keyAttributes || {},
-      }
+          category: raw.extractedCriteria.category || undefined,
+          minPrice:
+            typeof raw.extractedCriteria.minPrice === "number"
+              ? raw.extractedCriteria.minPrice
+              : undefined,
+          maxPrice:
+            typeof raw.extractedCriteria.maxPrice === "number"
+              ? raw.extractedCriteria.maxPrice
+              : undefined,
+          currency: raw.extractedCriteria.currency || "USD",
+          brand: raw.extractedCriteria.brand || undefined,
+          keywords: Array.isArray(raw.extractedCriteria.keywords)
+            ? raw.extractedCriteria.keywords
+            : [],
+          keyAttributes: raw.extractedCriteria.keyAttributes || {},
+        }
       : undefined,
     suggestions: Array.isArray(raw?.suggestions)
       ? raw.suggestions.map((s: any) => String(s).trim())
       : [
-        "Show me top customer-rated products",
-        "Filter by best deals and discounts",
-        "Compare top alternatives",
-      ],
+          "Show me top customer-rated products",
+          "Filter by best deals and discounts",
+          "Compare top alternatives",
+        ],
     comparisons: Array.isArray(raw?.comparisons)
       ? raw.comparisons.map((c: any) => ({
-        item: String(c.item || ""),
-        pros: Array.isArray(c.pros) ? c.pros.map(String) : [],
-        cons: Array.isArray(c.cons) ? c.cons.map(String) : [],
-        verdict: String(c.verdict || ""),
-      }))
+          item: String(c.item || ""),
+          pros: Array.isArray(c.pros) ? c.pros.map(String) : [],
+          cons: Array.isArray(c.cons) ? c.cons.map(String) : [],
+          verdict: String(c.verdict || ""),
+        }))
       : undefined,
     recommendedCategories: Array.isArray(raw?.recommendedCategories)
       ? raw.recommendedCategories.map(String)
@@ -265,57 +424,75 @@ const sanitizeDashboardInsightsOutput = (raw: any): TDashboardInsightsOutput => 
 
   const businessInsights = Array.isArray(raw?.businessInsights)
     ? raw.businessInsights.map((item: any) => {
-      if (typeof item === "string") return item;
-      return {
-        category: String(item.category || "General"),
-        observation: String(item.observation || ""),
-        impact: String(item.impact || ""),
-      };
-    })
+        if (typeof item === "string") return item;
+        return {
+          category: String(item.category || "General"),
+          observation: String(item.observation || ""),
+          impact: String(item.impact || ""),
+        };
+      })
     : [];
 
   const recommendations = Array.isArray(raw?.recommendations)
     ? raw.recommendations.map((r: any) => ({
-      title: String(r.title || "Optimization Step"),
-      action: String(r.action || ""),
-      priority: ["HIGH", "MEDIUM", "LOW"].includes(r.priority) ? r.priority : "MEDIUM",
-      expectedImpact: String(r.expectedImpact || ""),
-    }))
+        title: String(r.title || "Optimization Step"),
+        action: String(r.action || ""),
+        priority: ["HIGH", "MEDIUM", "LOW"].includes(r.priority)
+          ? r.priority
+          : "MEDIUM",
+        expectedImpact: String(r.expectedImpact || ""),
+      }))
     : [];
 
   const warnings = Array.isArray(raw?.warnings)
     ? raw.warnings.map((w: any) => ({
-      alert: String(w.alert || ""),
-      severity: ["CRITICAL", "WARNING", "INFO"].includes(w.severity) ? w.severity : "WARNING",
-      metricTrigger: String(w.metricTrigger || ""),
-      suggestedRemediation: String(w.suggestedRemediation || ""),
-    }))
+        alert: String(w.alert || ""),
+        severity: ["CRITICAL", "WARNING", "INFO"].includes(w.severity)
+          ? w.severity
+          : "WARNING",
+        metricTrigger: String(w.metricTrigger || ""),
+        suggestedRemediation: String(w.suggestedRemediation || ""),
+      }))
     : [];
 
   const growthOpportunities = Array.isArray(raw?.growthOpportunities)
     ? raw.growthOpportunities.map((g: any) => ({
-      opportunity: String(g.opportunity || ""),
-      estimatedPotential: String(g.estimatedPotential || ""),
-      actionableNextStep: String(g.actionableNextStep || ""),
-    }))
+        opportunity: String(g.opportunity || ""),
+        estimatedPotential: String(g.estimatedPotential || ""),
+        actionableNextStep: String(g.actionableNextStep || ""),
+      }))
     : [];
 
-  // Auto-compose formatted Markdown report if raw string is missing or truncated
   let naturalLanguageReport =
-    typeof raw?.naturalLanguageReport === "string" && raw.naturalLanguageReport.trim()
+    typeof raw?.naturalLanguageReport === "string" &&
+    raw.naturalLanguageReport.trim()
       ? raw.naturalLanguageReport.trim()
       : "";
 
   if (!naturalLanguageReport) {
     naturalLanguageReport = `# Amarzone Executive Intelligence Report\n\n## 1. Executive Summary\n${executiveSummary}\n\n## 2. Business Insights\n${businessInsights
-      .map((b: any) => `- **[${typeof b === "object" ? b.category : "General"}]**: ${typeof b === "object" ? b.observation : b}`)
+      .map(
+        (b: any) =>
+          `- **[${typeof b === "object" ? b.category : "General"}]**: ${
+            typeof b === "object" ? b.observation : b
+          }`
+      )
       .join("\n")}\n\n## 3. Strategic Recommendations\n${recommendations
-        .map((r: any) => `- **[${r.priority}] ${r.title}**: ${r.action} *(Expected Impact: ${r.expectedImpact})*`)
-        .join("\n")}\n\n## 4. Operational Warnings\n${warnings
-          .map((w: any) => `- **[${w.severity}] ${w.alert}**: ${w.suggestedRemediation}`)
-          .join("\n")}\n\n## 5. Growth Opportunities\n${growthOpportunities
-            .map((g: any) => `- **${g.opportunity}**: ${g.actionableNextStep} *(Potential: ${g.estimatedPotential})*`)
-            .join("\n")}`;
+      .map(
+        (r: any) =>
+          `- **[${r.priority}] ${r.title}**: ${r.action} *(Expected Impact: ${r.expectedImpact})*`
+      )
+      .join("\n")}\n\n## 4. Operational Warnings\n${warnings
+      .map(
+        (w: any) =>
+          `- **[${w.severity}] ${w.alert}**: ${w.suggestedRemediation}`
+      )
+      .join("\n")}\n\n## 5. Growth Opportunities\n${growthOpportunities
+      .map(
+        (g: any) =>
+          `- **${g.opportunity}**: ${g.actionableNextStep} *(Potential: ${g.estimatedPotential})*`
+      )
+      .join("\n")}`;
   }
 
   return {
@@ -331,6 +508,7 @@ const sanitizeDashboardInsightsOutput = (raw: any): TDashboardInsightsOutput => 
 export const AiHelper = {
   sanitizeInput,
   safeJsonParse,
+  sanitizeVisualProductAnalysis,
   sanitizeProductContentOutput,
   sanitizeShoppingAssistantOutput,
   sanitizeDashboardInsightsOutput,
@@ -339,6 +517,7 @@ export const AiHelper = {
 export {
   sanitizeInput,
   safeJsonParse,
+  sanitizeVisualProductAnalysis,
   sanitizeProductContentOutput,
   sanitizeShoppingAssistantOutput,
   sanitizeDashboardInsightsOutput,

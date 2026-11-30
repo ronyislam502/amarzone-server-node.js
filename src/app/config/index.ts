@@ -34,6 +34,7 @@ export default {
   frontend_url: process.env.FRONTEND_URL,
   openai_api_key: process.env.OPENAI_API_KEY,
   openai_model: process.env.OPENAI_MODEL,
-  openai_base_url: process.env.OPENAI_BASE_URL
+  openai_base_url: process.env.OPENAI_BASE_URL,
+  serpapi_api_key: process.env.SERPAPI_API_KEY,
 
 }

@@ -2,7 +2,7 @@
  * Artificial Intelligence Module Interfaces
  *
  * Provides strongly typed contracts for all input payloads, structured outputs,
- * OpenAI adapters, and future capability extension points.
+ * OpenRouter/OpenAI adapters, SerpAPI verification results, and future extensions.
  */
 
 import {
@@ -41,10 +41,177 @@ export type TProductContentInput = {
   features?: string[] | string;
   imageUrl?: string;
   image?: string;
+  imageUrls?: string[];
   specifications?: Record<string, any> | TProductSpecification[];
   targetAudience?: string;
   tone?: "professional" | "exciting" | "luxury" | "casual" | "technical" | string;
   keywords?: string[];
+  bypassCache?: boolean;
+};
+
+export type TVisualProductAnalysis = {
+  productType: string;
+  visibleBrand: string | null;
+  visibleModel: string | null;
+  productNameClues: string[];
+  visibleText: string[];
+  appearance: string[];
+  shapeAndDesign: string[];
+  colors: string[];
+  distinguishingCharacteristics: string[];
+  visuallyIdentifiedMaterials: string[];
+  visuallyIdentifiedFeatures: string[];
+  estimatedDepartment?: string;
+  estimatedCategory?: string;
+  searchQueries: string[];
+  confidence: "high" | "medium" | "low";
+  notes?: string;
+};
+
+export type TExternalSourceType =
+  | "official_manufacturer"
+  | "official_brand"
+  | "ecommerce"
+  | "specification"
+  | "web";
+
+export type TExternalSearchEngine =
+  | "serpapi_google_lens"
+  | "serpapi_google_reverse_image"
+  | "serpapi_google_shopping"
+  | "serpapi_google_immersive"
+  | "serpapi_google_search"
+  | "serpapi_amazon"
+  | "serpapi_ebay"
+  | "serpapi_walmart";
+
+export type TExternalSearchResult = {
+  title: string;
+  url: string;
+  domain: string;
+  snippet: string;
+  sourceEngine: TExternalSearchEngine;
+  sourceType: TExternalSourceType;
+  relevanceScore: number;
+  matchType: "exact" | "similar" | "unknown";
+  isExactLensMatch?: boolean;
+  immersiveToken?: string;
+  priceHint?: string;
+  rating?: number;
+  reviewsCount?: number;
+  sourceLabel?: string;
+  extensions?: string[];
+  asin?: string;
+};
+
+export type TExtractedProductSource = {
+  url: string;
+  domain: string;
+  sourceEngine: TExternalSearchEngine;
+  sourceType: TExternalSourceType;
+  title: string | null;
+  brand: string | null;
+  model: string | null;
+  description: string | null;
+  features: string[];
+  specifications: Record<string, string>;
+  materials: string[];
+  dimensions: string | null;
+  weight: string | null;
+  colorOptions: string[];
+  compatibility: string[];
+  packageContents: string[];
+  priceHint?: string | null;
+  rating?: number;
+  reviewsCount?: number;
+  snippet: string;
+  extractionMethod:
+    | "serpapi_immersive"
+    | "serpapi_shopping"
+    | "serpapi_lens"
+    | "serpapi_marketplace"
+    | "serpapi_google_organic"
+    | "serpapi_knowledge_graph";
+  matchScore: number;
+  matchType: "exact" | "similar" | "unknown";
+  matchConfidence: "high" | "medium" | "low";
+};
+
+export type TSpecificationConflict = {
+  attribute: string;
+  resolvedValue: string | null;
+  resolutionReason: string;
+  candidates: Array<{
+    value: string;
+    sourceDomain: string;
+    sourceType: TExternalSourceType;
+    url?: string;
+  }>;
+};
+
+export type TVerifiedMatchStatus =
+  | "exact_match"
+  | "similar_product_only"
+  | "unverified"
+  | "not_applicable";
+
+export type TProductVerifiedDetails = {
+  matchStatus: TVerifiedMatchStatus;
+  title: string | null;
+  brand: string | null;
+  model: string | null;
+  description: string | null;
+  features: string[];
+  specifications: Record<string, string>;
+  materials: string[];
+  dimensions: string | null;
+  weight: string | null;
+  colorOptions: string[];
+  compatibility: string[];
+  packageContents: string[];
+  conflictingSpecifications?: TSpecificationConflict[];
+  similarProducts?: Array<{
+    title: string;
+    url: string;
+    domain: string;
+    sourceType: TExternalSourceType;
+    priceHint?: string | null;
+    note: string;
+  }>;
+  sources: Array<{
+    title: string;
+    url: string;
+    domain: string;
+    sourceEngine: TExternalSearchEngine;
+    sourceType: TExternalSourceType;
+    matchType: "exact" | "similar" | "unknown";
+    matchConfidence: "high" | "medium" | "low";
+    snippet?: string;
+  }>;
+};
+
+export type TSearchStatus =
+  | "exact_matched"
+  | "similar_matched"
+  | "no_external_matches"
+  | "quota_exceeded"
+  | "search_failed"
+  | "not_configured"
+  | "not_applicable";
+
+export type TProductSourceAttribution = {
+  visualOnlyFields: string[];
+  externallyVerifiedFields: string[];
+  matchStatus: TVerifiedMatchStatus;
+  searchStatus: TSearchStatus;
+  searchQueriesUsed: string[];
+  enginesUsed: TExternalSearchEngine[];
+  sourcesConsulted: number;
+  reliableSourcesMatched: number;
+  visionModelUsed?: string;
+  cached?: boolean;
+  warnings?: string[];
+  notes?: string;
 };
 
 export type TProductContentOutput = {
@@ -52,6 +219,7 @@ export type TProductContentOutput = {
   brand: string;
   features: string[];
   bulletFeatures?: string[];
+  highlights?: string[];
   tags: string[];
   suggestedDepartment: string;
   suggestedCategory: string;
@@ -61,9 +229,22 @@ export type TProductContentOutput = {
   seoDescription: string;
   keywords: string[];
   imageUrl?: string;
+  imageUrls?: string[];
   department?: string;
   category?: string;
   description?: string;
+  specifications?: Record<string, string>;
+  materials?: string[];
+  dimensions?: string | null;
+  weight?: string | null;
+  colorOptions?: string[];
+  compatibility?: string[];
+  packageContents?: string[];
+  conflictingSpecifications?: TSpecificationConflict[];
+  visualAnalysis?: Omit<TVisualProductAnalysis, "searchQueries">;
+  verifiedDetails?: TProductVerifiedDetails;
+  unverifiedOrMissingDetails?: string[];
+  sourceAttribution?: TProductSourceAttribution;
 };
 
 // ==========================================
@@ -228,7 +409,7 @@ export type TDashboardInsightsOutput = {
 };
 
 // ==========================================
-// 4. OPENAI ADAPTER & EXECUTION INTERFACES
+// 4. OPENAI / OPENROUTER ADAPTER INTERFACES
 // ==========================================
 
 export type TOpenAiRequestOptions = {
@@ -240,6 +421,8 @@ export type TOpenAiRequestOptions = {
   messages: TChatMessage[];
   tools?: any[];
   toolChoice?: any;
+  allowFallback?: boolean;
+  reasoningEffort?: "low" | "medium" | "high";
 };
 
 export type TAiTokenUsage = {
