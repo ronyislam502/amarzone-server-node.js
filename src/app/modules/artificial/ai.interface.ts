@@ -251,35 +251,62 @@ export type TProductContentOutput = {
 // 2. SHOPPING ASSISTANT INTERFACES
 // ==========================================
 
+export type TShoppingSortOption =
+  | "relevance"
+  | "price_asc"
+  | "price_desc"
+  | "rating_desc"
+  | "newest";
+
+export type TShoppingAssistantFilters = {
+  department?: string | null;
+  category?: string | null;
+  categories?: string[];
+  brand?: string | null;
+  minPrice?: number | null;
+  maxPrice?: number | null;
+  currency?: string | null;
+  keywords?: string[];
+  attributes?: string[];
+  rating?: number | null;
+  minRating?: number | null;
+  inStockOnly?: boolean;
+  sortBy?: TShoppingSortOption | null;
+};
+
 export type TShoppingAssistantContext = {
-  category?: string;
-  budget?: number;
-  currency?: string;
+  category?: string | null;
+  budget?: number | null;
+  currency?: string | null;
   preferredBrands?: string[];
   userPreferences?: Record<string, any>;
-  currentProductId?: string;
+  currentProductId?: string | null;
+  activeFilters?: TShoppingAssistantFilters | null;
+  lastShownVariantIds?: string[];
 };
 
 export type TShoppingAssistantInput = {
   message: string;
   chatHistory?: TChatMessage[];
   context?: TShoppingAssistantContext;
-  filters?: {
-    minPrice?: number;
-    maxPrice?: number;
-    brand?: string;
-    category?: string;
-    rating?: number;
+  filters?: TShoppingAssistantFilters;
+  pagination?: {
+    page?: number;
+    limit?: number;
   };
 };
 
 export type TShoppingCriteria = {
+  department?: string;
   category?: string;
   minPrice?: number;
   maxPrice?: number;
   currency?: string;
   brand?: string;
   keywords?: string[];
+  attributes?: string[];
+  minRating?: number;
+  sortBy?: TShoppingSortOption;
   keyAttributes?: Record<string, string>;
 };
 
@@ -290,9 +317,49 @@ export type TProductComparisonItem = {
   verdict: string;
 };
 
+export type TShoppingAssistantProduct = {
+  _id: string;
+  variantId: string;
+  productId: string;
+  title: string;
+  brand: string;
+  thumbnail: string;
+  images: string[];
+  asin: string;
+  sku: string;
+  department?: { _id: string; name: string } | string;
+  category?: { _id: string; name: string } | string;
+  attributes: Array<{ type: string; value: string }>;
+  features: string[];
+  tags: string[];
+  price: number;
+  rating: number;
+  totalReviews: number;
+  isBuyBoxEligible: boolean;
+  isBestSeller?: boolean;
+  vendorId: string | null;
+  fulfillmentBy?: string;
+  shippingTime?: number;
+  availableStock?: number;
+  inStock: boolean;
+  sellerCount: number;
+  productUrl?: string;
+};
+
+export type TShoppingAssistantPagination = {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+};
+
 export type TShoppingAssistantOutput = {
   reply: string;
   intent: TAiIntent;
+  products: TShoppingAssistantProduct[];
+  appliedFilters: TShoppingAssistantFilters;
+  pagination: TShoppingAssistantPagination;
+  clarificationQuestion?: string | null;
   extractedCriteria?: TShoppingCriteria;
   suggestions: string[];
   comparisons?: TProductComparisonItem[];
@@ -422,7 +489,7 @@ export type TOpenAiRequestOptions = {
   tools?: any[];
   toolChoice?: any;
   allowFallback?: boolean;
-  reasoningEffort?: "low" | "medium" | "high";
+  reasoningEffort?: "none" | "low" | "medium" | "high";
 };
 
 export type TAiTokenUsage = {

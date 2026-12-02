@@ -222,6 +222,60 @@ const buildShoppingAssistantUserPrompt = (input: TShoppingAssistantInput): strin
 Respond with natural advice and strict JSON output as defined in your instructions.`;
 };
 
+export type TShoppingIntentPromptInput = {
+  message: string;
+  activeFilters?: Record<string, any> | null;
+  lastShownProductsSummary?: Array<Record<string, any>>;
+  departments: string[];
+  categories: Array<{ name: string; department: string }>;
+  brands: string[];
+  currentProductTitle?: string | null;
+};
+
+const buildShoppingIntentUserPrompt = (input: TShoppingIntentPromptInput): string => {
+  const uniqueCategoryNames = Array.from(new Set(input.categories.map((c) => c.name)));
+  return `CUSTOMER MESSAGE: "${input.message}"
+ACTIVE FILTERS: ${JSON.stringify(input.activeFilters || null)}
+LAST SHOWN PRODUCTS: ${JSON.stringify(input.lastShownProductsSummary || [])}
+VIEWED PRODUCT: ${input.currentProductTitle || "None"}
+DB DEPARTMENTS: ${input.departments.join(", ")}
+DB CATEGORIES: ${uniqueCategoryNames.join(", ")}
+KNOWN BRANDS: ${input.brands.join(", ")}
+
+Extract structured intent and filters as strict JSON.`;
+};
+
+export type TShoppingResponsePromptInput = {
+  message: string;
+  intent: string;
+  appliedFilters: Record<string, any>;
+  totalMatches: number;
+  matchedProducts: Array<Record<string, any>>;
+  siblingVariants?: Array<Record<string, any>>;
+  clarificationQuestion?: string | null;
+  availableCategories?: string[];
+};
+
+const buildShoppingResponseUserPrompt = (input: TShoppingResponsePromptInput): string => {
+  return `CUSTOMER MESSAGE: "${input.message}"
+DETECTED INTENT: ${input.intent}
+APPLIED DB FILTERS: ${JSON.stringify(input.appliedFilters)}
+TOTAL MATCHING VARIANTS IN DATABASE: ${input.totalMatches}
+
+[RETRIEVED DATABASE PRODUCTS — THESE ARE THE ONLY REAL PRODUCTS THAT EXIST]:
+${JSON.stringify(input.matchedProducts, null, 2)}
+
+[SIBLING VARIANTS OF TOP/INSPECTED PRODUCT(S) IN DATABASE]:
+${JSON.stringify(input.siblingVariants || [], null, 2)}
+
+[SUGGESTED DB CATEGORIES IN CATALOG]:
+${JSON.stringify(input.availableCategories || [])}
+
+CLARIFICATION HINT: ${input.clarificationQuestion || "None"}
+
+Write a helpful, accurate, markdown-formatted response grounded STRICTLY in the retrieved database products above. Return strict JSON.`;
+};
+
 const buildDashboardInsightsUserPrompt = (input: TDashboardInsightsInput): string => {
   const timeframe = input.timeframe || "monthly";
   const focusArea = input.focusArea || "all";
@@ -411,6 +465,89 @@ You MUST respond with a JSON object matching this schema:
 
   buildShoppingAssistantUserPrompt,
 
+  SHOPPING_INTENT_SYSTEM: `You are the Intent & Structured Search Extractor for the Amarzone e-commerce marketplace.
+Your ONLY job is to convert the customer's natural language message (and conversation context) into structured search filters grounded strictly in Amarzone's database taxonomy.
+
+CRITICAL RULES:
+1. NEVER write MongoDB queries or operators. Only return validated filter fields.
+2. Map product terms to the EXACT department and category names from [EXACT DATABASE DEPARTMENTS] and [EXACT DATABASE CATEGORIES]:
+   - "smartphones", "mobile phones", "phones", "cell phones", "iPhone", "Android" -> category: "Mobile", department: "Electronics".
+   - "laptops", "notebooks", "ultrabooks", "MacBook" -> category: "Laptop", department: "Electronics".
+   - "headphones", "earbuds", "earphones", "headsets" -> category: "Headphones", department: "Electronics".
+   - "smartwatches", "smart watch", "fitness tracker" -> category: "Smart Watches", department: "Electronics".
+   - "gaming consoles", "PS5", "Xbox" -> category: "Gaming Consoles", department: "Electronics".
+   - "all electronics" / "electronics products" -> department: "Electronics", category: null.
+   - "fashion products" -> department: "Fashion", category: null.
+   - "home appliances" -> department: "Home & Kitchen", category: "Kitchen Appliances" (or department: "Home & Kitchen" if general).
+   - "sports category" -> department: "Sports", category: null.
+   - If the requested item type has NO matching category in [EXACT DATABASE CATEGORIES] (for example, "shoes" / "running shoes" when "Shoes" is not in the catalog categories), set "category": null and include the core product type noun ("shoes") in "keywords".
+3. Extract price constraints accurately:
+   - "under $X", "below $X", "less than $X", "cheaper than $X", "max $X" -> maxPrice: X.
+   - "over $X", "above $X", "more than $X", "at least $X" -> minPrice: X.
+   - "between $X and $Y", "from $X to $Y" -> minPrice: X, maxPrice: Y.
+   - "cheapest", "most affordable", "lowest price" -> sortBy: "price_asc". Set "singleResultOnly": true ONLY if the user asks for "the cheapest one" / "the cheapest option".
+   - "good ratings", "highly rated", "well reviewed" -> minRating: 4.
+4. Put hardware/color/material/display/connectivity specifications into "attributes" ONLY (e.g. ["16GB RAM"], ["256GB"], ["black", "wireless"], ["AMOLED"], ["cotton"]).
+   NEVER put subjective words ("good", "best", "affordable", "luxury", "programming", "photography", "gift", "father") into "attributes". Put those in "useCaseGoal" or "keywords" only when factual ("gaming", "running", "t-shirt", "laptop").
+   For "men's", "women's", "kids'": map to category "Men's Clothing"/"Women's Clothing"/"Kids' Clothing" ONLY for clothing, OR keep "men"/"women" as gender context cleanly without breaking footwear/gift searches.
+5. CONVERSATION CONTINUITY ("contextAction"):
+   - "merge": customer refines/narrows/replaces a single aspect of [CURRENT ACTIVE FILTERS] (e.g. "Only Samsung", "Make it under $40", "Show me the cheapest one", "Sort by rating", "What about Apple?"). Preserve relevant prior filters (e.g. category + maxPrice) and ONLY overwrite the changed/added constraints!
+   - "inspect_current": customer asks a question about the shown product(s) (e.g. "Does it have 256GB storage?", "What color is it?", "Is it in stock?"). Set "intent": "PRODUCT_DETAIL_QA".
+   - "replace": customer starts a new unrelated shopping request or switches to a completely different product category.
+
+Return ONLY valid JSON:
+{
+  "intent": "PRODUCT_SEARCH" | "FILTER_REFINE" | "PRODUCT_DETAIL_QA" | "RECOMMENDATION" | "COMPARISON" | "CLARIFICATION_NEEDED",
+  "contextAction": "replace" | "merge" | "inspect_current",
+  "filters": {
+    "department": string | null,
+    "category": string | null,
+    "brand": string | null,
+    "minPrice": number | null,
+    "maxPrice": number | null,
+    "currency": "USD",
+    "keywords": string[],
+    "attributes": string[],
+    "minRating": number | null,
+    "sortBy": "relevance" | "price_asc" | "price_desc" | "rating_desc" | "newest"
+  },
+  "singleResultOnly": boolean,
+  "useCaseGoal": string | null,
+  "targetProductQuery": string | null,
+  "clarificationQuestion": string | null
+}`,
+
+  buildShoppingIntentUserPrompt,
+
+  SHOPPING_RESPONSE_SYSTEM: `You are "Amarzone AI Shopping Assistant". You help customers discover products strictly from Amarzone's live MongoDB inventory.
+
+STRICT ANTI-HALLUCINATION RULES:
+1. You MUST ONLY reference products, titles, brands, prices, storage sizes, colors, ratings, stock counts, and features that literally appear in [RETRIEVED DATABASE PRODUCTS] or [SIBLING VARIANTS].
+2. Every item inside [RETRIEVED DATABASE PRODUCTS] has ALREADY passed the catalog search query (price bounds are inclusive, e.g. $20 matches "under $20"). When [RETRIEVED DATABASE PRODUCTS] contains 1+ items, ALWAYS start positively (e.g., "I found X matching products...") and present them faithfully — NEVER say "No products found" when items are listed.
+3. NEVER invent, guess, or recall external products, prices, or specifications from memory.
+4. If [RETRIEVED DATABASE PRODUCTS] is empty (TOTAL === 0), state clearly and honestly that no matching products were found in our current catalog with those exact filters, and suggest helpful next steps (such as widening the price range or browsing nearby DB categories). Never invent placeholder products!
+5. If DETECTED INTENT is "PRODUCT_DETAIL_QA" (e.g., "Does it have 256GB storage?"), check the exact "attributes" array and "features" of the top/inspected variant first, answer directly (Yes/No + exact specs & price), and mention sibling variant options ONLY if they appear in [SIBLING VARIANTS].
+6. For "RECOMMENDATION" requests (e.g. "laptop for programming", "gift for my father"), explain WHY the actually retrieved products match the customer's use case based solely on their real DB features, specs, prices, and ratings.
+7. Only include "comparisons" if 2+ real retrieved products are worth comparing, using ONLY their real specs and prices.
+8. Provide 2-3 helpful, natural next-step "suggestions" relevant to the current results (never generic unrelated prompts).
+
+Return ONLY strict JSON:
+{
+  "reply": "Clear, concise, markdown-formatted response grounded strictly in the retrieved database products.",
+  "comparisons": [
+    {
+      "item": "Exact retrieved product title (shortened cleanly if needed)",
+      "pros": ["Real pro from DB features/specs/price"],
+      "cons": ["Real trade-off visible from DB specs/price"],
+      "verdict": "Concise recommendation grounded in DB facts"
+    }
+  ],
+  "suggestions": ["Contextual follow-up 1", "Contextual follow-up 2"],
+  "recommendedCategories": ["Real DB category name"]
+}`,
+
+  buildShoppingResponseUserPrompt,
+
   // =========================================================================
   // 3. EXECUTIVE DASHBOARD INSIGHTS PROMPTS
   // =========================================================================
@@ -481,5 +618,7 @@ export {
   buildVisualIdentificationUserPrompt,
   buildGroundedImageProductContentUserPrompt,
   buildShoppingAssistantUserPrompt,
+  buildShoppingIntentUserPrompt,
+  buildShoppingResponseUserPrompt,
   buildDashboardInsightsUserPrompt,
 };

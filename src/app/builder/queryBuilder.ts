@@ -1,6 +1,5 @@
 
 import {
-  FilterQuery,
   Model,
   Query,
   Types,
@@ -12,7 +11,7 @@ class QueryBuilder<T> {
 
   private model: Model<any>;
   private pipeline: any[] = [];
-  private countPipeline: any[] = [];
+  // private countPipeline: any[] = [];
 
   private searchableFields: string[] = [];
 
@@ -520,7 +519,11 @@ class QueryBuilder<T> {
       "minRating",
       "maxRating",
       "rating",
+      "attributes",
     ];
+
+    const escapeRegex = (val: string) =>
+      val.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
     excludedFields.forEach((field) => {
       delete queryObj[field];
@@ -556,15 +559,35 @@ class QueryBuilder<T> {
     for (const [key, value] of Object.entries(queryObj)) {
       if (this.productModel && productFields.includes(key)) {
         if (key === "department") {
-          productFilters["product.department._id"] = Types.ObjectId.isValid(String(value))
-            ? new Types.ObjectId(String(value))
-            : value;
+          const strVal = String(value).trim();
+          if (Types.ObjectId.isValid(strVal)) {
+            productFilters["product.department._id"] = new Types.ObjectId(strVal);
+          } else if (strVal) {
+            productFilters["product.department.name"] = new RegExp(
+              `^${escapeRegex(strVal)}$`,
+              "i"
+            );
+          }
         } else if (key === "category") {
-          productFilters["product.category._id"] = Types.ObjectId.isValid(String(value))
-            ? new Types.ObjectId(String(value))
-            : value;
+          const tokens = String(value)
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean);
+          if (tokens.length > 0 && tokens.every((t) => Types.ObjectId.isValid(t))) {
+            productFilters["product.category._id"] =
+              tokens.length === 1
+                ? new Types.ObjectId(tokens[0])
+                : { $in: tokens.map((t) => new Types.ObjectId(t)) };
+          } else if (tokens.length > 0) {
+            productFilters["product.category.name"] = {
+              $in: tokens.map((t) => new RegExp(`^${escapeRegex(t)}$`, "i")),
+            };
+          }
         } else if (key === "brand") {
-          productFilters["product.brand"] = new RegExp(`^${String(value).trim()}$`, "i");
+          productFilters["product.brand"] = new RegExp(
+            `^${escapeRegex(String(value).trim())}$`,
+            "i"
+          );
         } else {
           productFilters[`product.${key}`] = value;
         }
@@ -572,11 +595,84 @@ class QueryBuilder<T> {
         if ((key === "department" || key === "category") && Types.ObjectId.isValid(String(value))) {
           rootFilters[key] = new Types.ObjectId(String(value));
         } else if (key === "brand" && typeof value === "string") {
-          rootFilters[key] = new RegExp(`^${value.trim()}$`, "i");
+          rootFilters[key] = new RegExp(`^${escapeRegex(value.trim())}$`, "i");
         } else {
           rootFilters[key] = value;
         }
       }
+    }
+
+    // Optional attribute filter support (e.g., attributes=16GB RAM or black,wireless)
+    const rawAttrs = this.query.attributes;
+    const attrList = Array.isArray(rawAttrs)
+      ? rawAttrs.map((a) => String(a).trim()).filter(Boolean)
+      : typeof rawAttrs === "string"
+      ? rawAttrs
+          .split(",")
+          .map((a) => a.trim())
+          .filter(Boolean)
+      : [];
+
+    if (attrList.length > 0) {
+      if (this.productModel) {
+        this.ensureProductLookup();
+      }
+      const attrConditions = attrList.map((attr) => {
+        const lower = attr.toLowerCase();
+        const isColor = /^(black|white|silver|gray|grey|blue|red|green|gold|pink|brown|purple|orange|yellow|titanium)$/.test(
+          lower
+        );
+        if (isColor) {
+          const colorRx = new RegExp(`\\b${escapeRegex(lower)}\\b`, "i");
+          return {
+            $or: [
+              { attributes: { $elemMatch: { type: /color|finish|frame/i, value: colorRx } } },
+              {
+                $and: [
+                  { attributes: { $not: { $elemMatch: { type: /color/i } } } },
+                  { $or: [{ "product.title": colorRx }, { "product.features": colorRx }] },
+                ],
+              },
+            ],
+          };
+        }
+        const storageMatch = lower.match(/^(\d+)\s*(gb|tb)(?:\s*(?:ssd|storage))?$/i);
+        if (storageMatch && !lower.includes("ram")) {
+          const capacityRx = new RegExp(`\\b${storageMatch[1]}\\s*${storageMatch[2]}\\b`, "i");
+          return {
+            $or: [
+              { attributes: { $elemMatch: { type: /storage|capacity/i, value: capacityRx } } },
+              {
+                $and: [
+                  { attributes: { $not: { $elemMatch: { type: /storage|capacity/i } } } },
+                  { $or: [{ "product.title": capacityRx }, { "product.features": capacityRx }] },
+                ],
+              },
+            ],
+          };
+        }
+        const ramMatch = lower.match(/^(\d+)\s*gb\s*ram$/i);
+        if (ramMatch) {
+          const ramRx = new RegExp(`\\b${ramMatch[1]}\\s*gb\\s*(?:ddr\\d\\s*)?ram\\b`, "i");
+          return {
+            $or: [
+              { "product.title": ramRx },
+              { "product.features": ramRx },
+              { "attributes.value": ramRx },
+            ],
+          };
+        }
+        const rx = new RegExp(`\\b${escapeRegex(lower)}\\b`, "i");
+        return {
+          $or: [
+            { "attributes.value": rx },
+            { "product.title": rx },
+            { "product.features": rx },
+            { "product.tags": rx },
+          ],
+        };
+      });
+      this.pipeline.push({ $match: { $and: attrConditions } });
     }
 
     if (Object.keys(rootFilters).length) {

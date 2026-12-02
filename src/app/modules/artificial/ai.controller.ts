@@ -34,6 +34,14 @@ const shoppingAssistant = catchAsync(async (req, res) => {
     statusCode: httpStatus.OK,
     success: true,
     message: "Shopping assistant response generated successfully",
+    meta: result.pagination
+      ? {
+          page: result.pagination.page,
+          limit: result.pagination.limit,
+          total: result.pagination.total,
+          totalPage: result.pagination.totalPages,
+        }
+      : undefined,
     data: result,
   });
 });

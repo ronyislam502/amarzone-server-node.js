@@ -264,7 +264,7 @@ const sanitizeProductContentOutput = (raw: any): TProductContentOutput => {
     raw?.title,
     cleanString(raw?.seoTitle, "Marketplace Product")
   );
-  const brand = cleanString(raw?.brand, "Generic");
+  const brand = cleanNullableText(raw?.brand) || "Generic";
 
   const rawFeatures =
     Array.isArray(raw?.features) && raw.features.length > 0
@@ -367,14 +367,37 @@ const sanitizeProductContentOutput = (raw: any): TProductContentOutput => {
  * Validate and sanitize Shopping Assistant Output
  */
 const sanitizeShoppingAssistantOutput = (raw: any): TShoppingAssistantOutput => {
+  const products = Array.isArray(raw?.products) ? raw.products : [];
+  const appliedFilters =
+    raw?.appliedFilters && typeof raw.appliedFilters === "object"
+      ? raw.appliedFilters
+      : {};
+  const pagination =
+    raw?.pagination && typeof raw.pagination === "object"
+      ? {
+          page: Number(raw.pagination.page) || 1,
+          limit: Number(raw.pagination.limit) || 8,
+          total: Number(raw.pagination.total) || 0,
+          totalPages: Number(raw.pagination.totalPages) || 0,
+        }
+      : { page: 1, limit: 8, total: products.length, totalPages: products.length > 0 ? 1 : 0 };
+
   return {
     reply:
-      typeof raw?.reply === "string"
+      typeof raw?.reply === "string" && raw.reply.trim()
         ? raw.reply.trim()
-        : "How may I assist your shopping today?",
-    intent: raw?.intent || "general_inquiry",
+        : "I searched our catalog for your request.",
+    intent: raw?.intent || "PRODUCT_SEARCH",
+    products,
+    appliedFilters,
+    pagination,
+    clarificationQuestion:
+      typeof raw?.clarificationQuestion === "string" && raw.clarificationQuestion.trim()
+        ? raw.clarificationQuestion.trim()
+        : null,
     extractedCriteria: raw?.extractedCriteria
       ? {
+          department: raw.extractedCriteria.department || undefined,
           category: raw.extractedCriteria.category || undefined,
           minPrice:
             typeof raw.extractedCriteria.minPrice === "number"
@@ -389,16 +412,20 @@ const sanitizeShoppingAssistantOutput = (raw: any): TShoppingAssistantOutput => 
           keywords: Array.isArray(raw.extractedCriteria.keywords)
             ? raw.extractedCriteria.keywords
             : [],
+          attributes: Array.isArray(raw.extractedCriteria.attributes)
+            ? raw.extractedCriteria.attributes
+            : [],
+          minRating:
+            typeof raw.extractedCriteria.minRating === "number"
+              ? raw.extractedCriteria.minRating
+              : undefined,
+          sortBy: raw.extractedCriteria.sortBy || undefined,
           keyAttributes: raw.extractedCriteria.keyAttributes || {},
         }
       : undefined,
     suggestions: Array.isArray(raw?.suggestions)
-      ? raw.suggestions.map((s: any) => String(s).trim())
-      : [
-          "Show me top customer-rated products",
-          "Filter by best deals and discounts",
-          "Compare top alternatives",
-        ],
+      ? raw.suggestions.map((s: any) => String(s).trim()).filter(Boolean)
+      : [],
     comparisons: Array.isArray(raw?.comparisons)
       ? raw.comparisons.map((c: any) => ({
           item: String(c.item || ""),

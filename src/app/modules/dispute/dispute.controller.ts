@@ -2,42 +2,20 @@ import httpStatus from "http-status";
 import catchAsync from "../../utilities/catchAsync";
 import sendResponse from "../../utilities/sendResponse";
 import { DisputeServices } from "./dispute.service";
-import { JwtPayload } from "jsonwebtoken";
-import { userInfo } from "os";
-
-
 
 const createDispute = catchAsync(async (req, res) => {
-  const result = await DisputeServices.createDispute(req.user as JwtPayload, req.body);
+  const result = await DisputeServices.createDisputeIntoDB(req.user, req.body);
 
   sendResponse(res, {
     statusCode: httpStatus.CREATED,
     success: true,
-    message: "Dispute raised successfully",
+    message: "Dispute created successfully",
     data: result,
   });
 });
 
-const getDisputeById = catchAsync(async (req, res) => {
-  const { id } = req.params;
-  const result = await DisputeServices.getDisputeById(
-    req.user as JwtPayload,
-    id
-  );
-
-  sendResponse(res, {
-    statusCode: httpStatus.OK,
-    success: true,
-    message: "Dispute retrieved successfully",
-    data: result,
-  });
-});
-
-const getUserDisputes = catchAsync(async (req, res) => {
-  const result = await DisputeServices.getUserDisputesFromDB(
-    req.user as JwtPayload,
-    req.query
-  );
+const allDisputes = catchAsync(async (req, res) => {
+  const result = await DisputeServices.allDisputesFromDB(req.query);
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
@@ -48,25 +26,39 @@ const getUserDisputes = catchAsync(async (req, res) => {
   });
 });
 
-const updateDisputeStatus = catchAsync(async (req, res) => {
-  const { id } = req.params;
-  const result = await DisputeServices.updateDisputeStatus(
-    req.user as JwtPayload,
-    id,
+const allDisputesByUser = catchAsync(async (req, res) => {
+  const result = await DisputeServices.allDisputesByUserFromDB(
+    req.user,
+    req.query
+  );
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Your disputes retrieved successfully",
+    meta: result.meta,
+    data: result.data,
+  });
+});
+
+const updateDispute = catchAsync(async (req, res) => {
+  const result = await DisputeServices.updateDisputeIntoDB(
+    req.user,
+    req.params.id,
     req.body
   );
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
     success: true,
-    message: "Dispute status updated successfully",
+    message: "Dispute updated successfully",
     data: result,
   });
 });
 
 export const DisputeControllers = {
   createDispute,
-  getDisputeById,
-  getUserDisputes,
-  updateDisputeStatus,
+  allDisputes,
+  allDisputesByUser,
+  updateDispute,
 };

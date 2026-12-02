@@ -51,9 +51,9 @@ export const AI_DEFAULT_CONFIG = {
 
 export const IMAGE_SEARCH_CONFIG = {
   SERPAPI_BASE_URL: "https://serpapi.com",
-  REQUEST_TIMEOUT_MS: 9000,
-  REVERSE_IMAGE_TIMEOUT_MS: 12000,
-  UPLOAD_TIMEOUT_MS: 10000,
+  REQUEST_TIMEOUT_MS: 20000,
+  REVERSE_IMAGE_TIMEOUT_MS: 22000,
+  UPLOAD_TIMEOUT_MS: 12000,
   MAX_SEARCH_QUERIES: 3,
   MAX_IMMERSIVE_LOOKUPS: 2,
   MAX_SERPAPI_CALLS_PER_REQUEST: 6,
@@ -164,6 +164,19 @@ export const IMAGE_SEARCH_CONFIG = {
     "youtu.be",
     "reddit.com",
     "quora.com",
+    "dreamstime.com",
+    "shutterstock.com",
+    "istockphoto.com",
+    "gettyimages.com",
+    "alamy.com",
+    "123rf.com",
+    "depositphotos.com",
+    "vecteezy.com",
+    "freepik.com",
+    "unsplash.com",
+    "pexels.com",
+    "pixabay.com",
+    "stock.adobe.com",
   ],
 } as const;
 
@@ -173,6 +186,10 @@ export const AI_INTENTS = {
   RECOMMENDATION: "recommendation",
   GENERAL_INQUIRY: "general_inquiry",
   SUPPORT: "support",
+  PRODUCT_SEARCH: "PRODUCT_SEARCH",
+  FILTER_REFINE: "FILTER_REFINE",
+  PRODUCT_DETAIL_QA: "PRODUCT_DETAIL_QA",
+  CLARIFICATION_NEEDED: "CLARIFICATION_NEEDED",
 } as const;
 
 export const DASHBOARD_FOCUS_AREAS = {

@@ -7,6 +7,7 @@ import { AiPrompts } from "./ai.prompt";
 import { AiHelper } from "./ai.helper";
 import { AiUtils } from "./ai.utils";
 import { AiProductSearchService } from "./ai.search";
+import { executeDynamicShoppingAssistant } from "./ai.shopping";
 import {
   AI_CACHE_KEYS,
   AI_DEFAULT_CONFIG,
@@ -737,57 +738,7 @@ const generateProductContent = async (
 const chatShoppingAssistant = async (
   payload: TShoppingAssistantInput
 ): Promise<TShoppingAssistantOutput> => {
-  const cleanPayload = AiHelper.sanitizeInput(payload);
-  const messages: TChatMessage[] = [];
-
-  if (cleanPayload.chatHistory && cleanPayload.chatHistory.length > 0) {
-    const recentHistory = cleanPayload.chatHistory.slice(-10);
-    for (const item of recentHistory) {
-      messages.push({
-        role: item.role,
-        content: item.content,
-      });
-    }
-  }
-
-  const userPrompt = AiPrompts.buildShoppingAssistantUserPrompt(cleanPayload);
-  messages.push({
-    role: "user",
-    content: userPrompt,
-  });
-
-  const response = await openAiClient.createChatCompletion({
-    model: getConfiguredModel(),
-    temperature: AI_DEFAULT_CONFIG.TEMPERATURE.BALANCED,
-    maxTokens: AI_DEFAULT_CONFIG.MAX_TOKENS.SHOPPING_ASSISTANT,
-    responseFormatJson: true,
-    systemPrompt: AiPrompts.SHOPPING_ASSISTANT_SYSTEM,
-    messages,
-  });
-
-  const parsedJson = AiHelper.safeJsonParse(response.content);
-  const sanitizedOutput = AiHelper.sanitizeShoppingAssistantOutput(parsedJson);
-
-  if (
-    (!sanitizedOutput.extractedCriteria?.maxPrice ||
-      !sanitizedOutput.extractedCriteria?.minPrice) &&
-    cleanPayload.message
-  ) {
-    const priceRange = AiUtils.extractPriceRange(cleanPayload.message);
-    if (priceRange) {
-      if (!sanitizedOutput.extractedCriteria) {
-        sanitizedOutput.extractedCriteria = { currency: "USD" };
-      }
-      if (priceRange.maxPrice && !sanitizedOutput.extractedCriteria.maxPrice) {
-        sanitizedOutput.extractedCriteria.maxPrice = priceRange.maxPrice;
-      }
-      if (priceRange.minPrice && !sanitizedOutput.extractedCriteria.minPrice) {
-        sanitizedOutput.extractedCriteria.minPrice = priceRange.minPrice;
-      }
-    }
-  }
-
-  return sanitizedOutput;
+  return await executeDynamicShoppingAssistant(payload);
 };
 
 // =========================================================================

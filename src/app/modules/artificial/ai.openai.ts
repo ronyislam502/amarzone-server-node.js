@@ -174,51 +174,16 @@ const handleFallbackGeneration = (
       : "";
   const systemPrompt = options.systemPrompt || "";
 
-  // 1. Shopping assistant fallback
+  // 1. Shopping assistant fallback (never fabricate criteria, categories, or comparisons)
   if (systemPrompt.includes("Shopping Assistant") || userPrompt.includes("CUSTOMER MESSAGE")) {
-    const isComparison = /vs|compare|difference/i.test(userPrompt);
-    const priceMatch = userPrompt.match(/\$?(\d+(\.\d+)?)/);
-    const detectedPrice = priceMatch ? parseFloat(priceMatch[1]) : null;
-
     return {
       content: JSON.stringify({
-        reply:
-          "Hello! I'd be delighted to help you find the perfect match on Amarzone. Based on your request, I've analyzed our catalog options to highlight key value trade-offs and reliable choices.",
-        intent: isComparison ? "comparison" : "recommendation",
-        extractedCriteria: {
-          category: "Electronics",
-          minPrice: null,
-          maxPrice: detectedPrice || 1200,
-          currency: "USD",
-          brand: null,
-          keywords: ["high performance", "best value"],
-          keyAttributes: {},
-        },
-        suggestions: [
-          "Show me top customer-rated models",
-          "Filter by items with next-day shipping",
-          "Compare top 2 alternatives under my budget",
-        ],
-        comparisons: isComparison
-          ? [
-              {
-                item: "Option A",
-                pros: ["High durability", "Strong customer ratings"],
-                cons: ["Higher price point"],
-                verdict: "Best for buyers prioritizing build quality.",
-              },
-              {
-                item: "Option B",
-                pros: ["Competitive pricing", "Solid everyday utility"],
-                cons: ["Fewer premium accessories"],
-                verdict: "Best balance of cost and utility.",
-              },
-            ]
-          : undefined,
-        recommendedCategories: ["Electronics", "Accessories"],
+        reply: "",
+        intent: "PRODUCT_SEARCH",
+        suggestions: [],
       }),
-      usage: { promptTokens: 280, completionTokens: 310, totalTokens: 590 },
-      modelUsed: "fallback-simulation",
+      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      modelUsed: "fallback-disabled-ungrounded",
     };
   }
 

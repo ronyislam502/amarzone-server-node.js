@@ -9,6 +9,13 @@ export const DISPUTE_STATUS = {
 
 export type TDisputeStatus = keyof typeof DISPUTE_STATUS;
 
+export const DECISION_TYPE = {
+  REFUNDED: "REFUNDED",
+  REJECTED: "REJECTED",
+} as const;
+
+export type TDecisionType = keyof typeof DECISION_TYPE;
+
 export type TDispute = {
   order: Types.ObjectId;
   customer: Types.ObjectId;
@@ -17,7 +24,14 @@ export type TDispute = {
   details: string;
   evidenceUrls: string[];
   status: TDisputeStatus;
+  dispute?: Types.ObjectId;
   resolvedBy?: Types.ObjectId;
-  createdAt?: Date;
-  updatedAt?: Date;
+  decision?: TDecisionType;
+  notes?: string;
 };
+
+export type TCreateDispute = Pick<TDispute, "order" | "reason" | "details"> & {
+  evidenceUrls?: string[];
+};
+
+export type TUpdateDispute = Pick<TDispute, "status">;

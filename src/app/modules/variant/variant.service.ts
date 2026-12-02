@@ -369,10 +369,20 @@ const allVariantsProductsFromDB = async (query: Record<string, unknown>) => {
 
 
 const allVariantsProductsByDepartmentFromDB = async (id: string, query: Record<string, unknown>) => {
-
-    const isDepartment = await Department.findById(id);
+    const trimmedId = id.trim();
+    const isDepartment = Types.ObjectId.isValid(trimmedId)
+        ? await Department.findById(trimmedId)
+        : await Department.findOne({
+              name: new RegExp(`^${trimmedId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+              isDeleted: { $ne: true },
+          });
 
     if (!isDepartment) {
+        if (!Types.ObjectId.isValid(trimmedId)) {
+            const limitNum = Math.max(1, Number(query?.limit) || 10);
+            const pageNum = Math.max(1, Number(query?.page) || 1);
+            return { meta: { page: pageNum, limit: limitNum, total: 0, totalPage: 0 }, data: [] };
+        }
         throw new AppError(httpStatus.NOT_FOUND, "this department not found");
     }
 
@@ -570,15 +580,44 @@ const allVariantsProductsByDepartmentFromDB = async (id: string, query: Record<s
 
 
 const allVariantsProductsByCategoryFromDB = async (id: string, query: Record<string, unknown>) => {
+    const tokens = id
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
 
-    const isCategory = await Category.findById(id);
-
-    if (!isCategory) {
+    let categoryIds: Types.ObjectId[] = [];
+    if (tokens.length === 1 && Types.ObjectId.isValid(tokens[0])) {
+        const isCategory = await Category.findById(tokens[0]);
+        if (!isCategory) {
+            throw new AppError(httpStatus.NOT_FOUND, "this category not found");
+        }
+        categoryIds = [isCategory._id];
+    } else if (tokens.length > 0) {
+        const matchingCategories = await Category.find({
+            name: {
+                $in: tokens.map(
+                    (name) =>
+                        new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i")
+                ),
+            },
+            isDeleted: { $ne: true },
+        })
+            .select("_id")
+            .lean();
+        categoryIds = matchingCategories.map((c: any) => c._id);
+        if (categoryIds.length === 0) {
+            const limitNum = Math.max(1, Number(query?.limit) || 10);
+            const pageNum = Math.max(1, Number(query?.page) || 1);
+            return { meta: { page: pageNum, limit: limitNum, total: 0, totalPage: 0 }, data: [] };
+        }
+    } else {
         throw new AppError(httpStatus.NOT_FOUND, "this category not found");
     }
 
-
-    const productIdsInCategory = await Product.find({ category: isCategory?._id, isDeleted: { $ne: true } }).distinct('_id');
+    const productIdsInCategory = await Product.find({
+        category: { $in: categoryIds },
+        isDeleted: { $ne: true },
+    }).distinct("_id");
     // 1. Initialize QueryBuilder on the Variant model
     const variantProductQuery = new QueryBuilder(
         Variant.find({

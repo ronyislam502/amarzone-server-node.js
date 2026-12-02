@@ -181,6 +181,111 @@ const tokenize = (text: string): string[] => {
     .filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
 };
 
+const PRODUCT_CATEGORY_SYNONYM_GROUPS: readonly (readonly string[])[] = [
+  [
+    "bag",
+    "bags",
+    "briefcase",
+    "briefcases",
+    "satchel",
+    "satchels",
+    "messenger",
+    "crossbody",
+    "tote",
+    "handbag",
+    "handbags",
+    "purse",
+    "purses",
+    "backpack",
+    "backpacks",
+    "portfolio",
+    "carryall",
+    "duffel",
+    "duffle",
+    "luggage",
+  ],
+  [
+    "shoe",
+    "shoes",
+    "sneaker",
+    "sneakers",
+    "footwear",
+    "trainer",
+    "trainers",
+    "runner",
+    "runners",
+    "boot",
+    "boots",
+    "sandal",
+    "sandals",
+    "loafer",
+    "loafers",
+    "cleat",
+    "cleats",
+  ],
+  [
+    "headphone",
+    "headphones",
+    "earbud",
+    "earbuds",
+    "earphone",
+    "earphones",
+    "headset",
+    "headsets",
+    "audio",
+  ],
+  ["watch", "watches", "smartwatch", "smartwatches", "timepiece", "chronograph"],
+  ["bottle", "bottles", "flask", "tumbler", "canteen", "thermos", "drinkware"],
+  ["jacket", "jackets", "coat", "coats", "hoodie", "hoodies", "parka", "windbreaker", "outerwear"],
+  ["shirt", "shirts", "t-shirt", "tee", "blouse", "polo"],
+  ["laptop", "laptops", "notebook", "notebooks", "ultrabook", "chromebook", "macbook"],
+  ["phone", "phones", "smartphone", "smartphones", "mobile", "cellphone"],
+  ["camera", "cameras", "dslr", "mirrorless", "camcorder", "webcam"],
+  ["keyboard", "keyboards", "keypad"],
+  ["chair", "chairs", "seat", "seating", "recliner", "stool"],
+  ["speaker", "speakers", "soundbar", "subwoofer"],
+];
+
+const SYNONYM_LOOKUP = (() => {
+  const map = new Map<string, readonly string[]>();
+  for (const group of PRODUCT_CATEGORY_SYNONYM_GROUPS) {
+    for (const term of group) {
+      map.set(term, group);
+    }
+  }
+  return map;
+})();
+
+const expandTypeSynonyms = (tokens: string[]): Set<string> => {
+  const expanded = new Set<string>();
+  for (const token of tokens) {
+    expanded.add(token);
+    const group = SYNONYM_LOOKUP.get(token);
+    if (group) {
+      for (const synonym of group) {
+        expanded.add(synonym);
+      }
+    }
+  }
+  return expanded;
+};
+
+const extractComparableTokens = (rawText: string): Set<string> => {
+  const tokens = new Set(tokenize(rawText));
+  const camelSplit = rawText.replace(/([a-z])([A-Z])/g, "$1 $2");
+  if (camelSplit !== rawText) {
+    for (const t of tokenize(camelSplit)) {
+      tokens.add(t);
+    }
+  }
+  return tokens;
+};
+
+const textMatchesTypeToken = (rawText: string, hayTokens: Set<string>, token: string): boolean => {
+  if (hayTokens.has(token)) return true;
+  return token.length >= 4 && rawText.includes(token);
+};
+
 const domainMatchesList = (
   domain: string,
   list: readonly string[]
@@ -1168,15 +1273,18 @@ const rankAndFilterSearchResults = (
 ): TExternalSearchResult[] => {
   const brandTokens = tokenize(visualAnalysis.visibleBrand || hints.brand || "");
   const modelTokens = tokenize(visualAnalysis.visibleModel || "");
-  const typeTokens = tokenize(
+  const directTypeTokens = tokenize(
     [
       visualAnalysis.productType,
       ...(visualAnalysis.productNameClues || []),
+      visualAnalysis.estimatedCategory || "",
       hints.title || "",
       hints.category || "",
       reverseDetectedQuery || "",
     ].join(" ")
   );
+  const directTypeSet = new Set(directTypeTokens);
+  const expandedTypeTokens = expandTypeSynonyms(directTypeTokens);
 
   const deduped = new Map<string, TExternalSearchResult>();
 
@@ -1185,7 +1293,9 @@ const rankAndFilterSearchResults = (
       continue;
     }
 
-    const haystack = `${item.title} ${item.snippet} ${item.url}`.toLowerCase();
+    const rawHaystack = `${item.title} ${item.snippet} ${item.url}`;
+    const haystack = rawHaystack.toLowerCase();
+    const hayTokens = extractComparableTokens(rawHaystack);
     let tokenOverlapScore = 0;
     let matchedCoreTokens = 0;
 
@@ -1201,14 +1311,18 @@ const rankAndFilterSearchResults = (
         matchedCoreTokens++;
       }
     }
-    for (const token of typeTokens) {
-      if (haystack.includes(token)) {
-        tokenOverlapScore += 10;
+    for (const token of expandedTypeTokens) {
+      if (textMatchesTypeToken(haystack, hayTokens, token)) {
+        tokenOverlapScore += directTypeSet.has(token) ? 10 : 6;
         matchedCoreTokens++;
       }
     }
 
-    if (matchedCoreTokens === 0 && typeTokens.length > 0) {
+    const isReverseVisualEngine =
+      item.sourceEngine === "serpapi_google_lens" ||
+      item.sourceEngine === "serpapi_google_reverse_image";
+
+    if (matchedCoreTokens === 0 && directTypeTokens.length > 0 && !isReverseVisualEngine) {
       continue;
     }
 
@@ -1241,10 +1355,16 @@ const rankAndFilterSearchResults = (
 
     const hasExactModel =
       modelTokens.length > 0 && modelTokens.every((m) => haystack.includes(m));
+    const isCommercialOrSpecSource = item.sourceType !== "web";
     const matchType: "exact" | "similar" | "unknown" =
-      item.isExactLensMatch || hasExactModel
+      (item.isExactLensMatch && (isCommercialOrSpecSource || hasExactModel)) ||
+      hasExactModel
         ? "exact"
-        : matchedCoreTokens >= 2
+        : item.isExactLensMatch ||
+          (matchedCoreTokens >= 1 &&
+            (matchedCoreTokens >= 2 ||
+              isReverseVisualEngine ||
+              item.sourceEngine === "serpapi_google_shopping"))
         ? "similar"
         : "unknown";
 
@@ -1296,11 +1416,27 @@ const validateExtractedSource = (
     return null;
   }
 
-  const combinedText = `${source.title || ""} ${source.description || ""} ${
+  const rawCombinedText = `${source.title || ""} ${source.description || ""} ${
     source.snippet || ""
-  }`.toLowerCase();
-  const typeTokens = tokenize(visualAnalysis.productType);
-  const overlap = typeTokens.filter((t) => combinedText.includes(t)).length;
+  }`;
+  const combinedText = rawCombinedText.toLowerCase();
+  const combinedTokens = extractComparableTokens(rawCombinedText);
+
+  const directTypeTokens = tokenize(
+    [
+      visualAnalysis.productType,
+      ...(visualAnalysis.productNameClues || []),
+      visualAnalysis.estimatedCategory || "",
+    ].join(" ")
+  );
+  const expandedTypeTokens = expandTypeSynonyms(directTypeTokens);
+  let overlap = 0;
+  for (const token of expandedTypeTokens) {
+    if (textMatchesTypeToken(combinedText, combinedTokens, token)) {
+      overlap++;
+    }
+  }
+
   const hasVisibleBrandMatch = visibleBrand
     ? combinedText.includes(visibleBrand)
     : false;
@@ -1309,7 +1445,7 @@ const validateExtractedSource = (
     : false;
 
   if (
-    typeTokens.length > 0 &&
+    expandedTypeTokens.size > 0 &&
     overlap === 0 &&
     !hasVisibleBrandMatch &&
     !hasVisibleModelMatch

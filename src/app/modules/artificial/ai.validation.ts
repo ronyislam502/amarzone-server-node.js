@@ -147,6 +147,32 @@ const chatMessageSchema = z.object({
   name: z.string().optional(),
 });
 
+const shoppingSortEnum = z.enum([
+  "relevance",
+  "price_asc",
+  "price_desc",
+  "rating_desc",
+  "newest",
+]);
+
+const shoppingFiltersSchema = z
+  .object({
+    department: z.string().nullish(),
+    category: z.string().nullish(),
+    categories: z.array(z.string()).max(20).optional(),
+    brand: z.string().nullish(),
+    minPrice: z.number().nonnegative().nullish(),
+    maxPrice: z.number().positive().nullish(),
+    currency: z.string().nullish(),
+    keywords: z.array(z.string()).max(20).optional(),
+    attributes: z.array(z.string()).max(20).optional(),
+    rating: z.number().min(0).max(5).nullish(),
+    minRating: z.number().min(0).max(5).nullish(),
+    inStockOnly: z.boolean().optional(),
+    sortBy: shoppingSortEnum.nullish(),
+  })
+  .optional();
+
 const shoppingAssistantValidationSchema = z.object({
   body: z.object({
     message: z
@@ -156,21 +182,21 @@ const shoppingAssistantValidationSchema = z.object({
     chatHistory: z.array(chatMessageSchema).max(20).optional(),
     context: z
       .object({
-        category: z.string().optional(),
-        budget: z.number().positive().optional(),
-        currency: z.string().optional(),
+        category: z.string().nullish(),
+        budget: z.number().positive().nullish(),
+        currency: z.string().nullish(),
         preferredBrands: z.array(z.string()).optional(),
         userPreferences: z.record(z.any()).optional(),
-        currentProductId: z.string().optional(),
+        currentProductId: z.string().nullish(),
+        activeFilters: shoppingFiltersSchema.nullable(),
+        lastShownVariantIds: z.array(z.string()).max(50).optional(),
       })
       .optional(),
-    filters: z
+    filters: shoppingFiltersSchema,
+    pagination: z
       .object({
-        minPrice: z.number().nonnegative().optional(),
-        maxPrice: z.number().positive().optional(),
-        brand: z.string().optional(),
-        category: z.string().optional(),
-        rating: z.number().min(0).max(5).optional(),
+        page: z.number().int().min(1).max(100).optional(),
+        limit: z.number().int().min(1).max(24).optional(),
       })
       .optional(),
   }),

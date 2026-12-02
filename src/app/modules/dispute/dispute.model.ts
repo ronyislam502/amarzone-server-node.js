@@ -1,5 +1,9 @@
 import { Schema, model } from "mongoose";
-import { DISPUTE_STATUS, TDispute } from "./dispute.interface";
+import {
+  DECISION_TYPE,
+  DISPUTE_STATUS,
+  TDispute,
+} from "./dispute.interface";
 
 const disputeSchema = new Schema<TDispute>(
   {
@@ -38,14 +42,42 @@ const disputeSchema = new Schema<TDispute>(
       default: DISPUTE_STATUS.OPEN,
       required: true,
     },
+    dispute: {
+      type: Schema.Types.ObjectId,
+      ref: "Dispute",
+    },
     resolvedBy: {
       type: Schema.Types.ObjectId,
       ref: "User",
+    },
+    decision: {
+      type: String,
+      enum: Object.keys(DECISION_TYPE),
+    },
+    notes: {
+      type: String,
+      trim: true,
     },
   },
   {
     timestamps: true,
   }
 );
+
+disputeSchema.pre("find", function (next) {
+  this.find({ isDeleted: { $ne: true } });
+  next();
+});
+
+disputeSchema.pre("findOne", function (next) {
+  this.find({ isDeleted: { $ne: true } });
+  next();
+});
+
+disputeSchema.pre("aggregate", function (next) {
+  this.pipeline().unshift({ $match: { isDeleted: { $ne: true } } });
+  next();
+});
+
 
 export const Dispute = model<TDispute>("Dispute", disputeSchema);
