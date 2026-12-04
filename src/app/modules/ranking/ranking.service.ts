@@ -417,7 +417,10 @@ const enrichRankingVariants = async (rankings: any[]) => {
         "seller.isStock": { $ne: false },
         "seller.price": { $gt: 0 },
     })
-        .select("variant asin seller.price seller.isBuyBoxWinner")
+        .select(
+            "variant asin seller.vendor seller.price seller.quantity seller.isStock seller.fulfillmentBy seller.shippingTime seller.isBuyBoxWinner"
+        )
+        .populate("seller.vendor", "name email status isDeleted")
         .lean();
 
     const listingsByVariantId = new Map<string, any[]>();
@@ -458,22 +461,100 @@ const enrichRankingVariants = async (rankings: any[]) => {
         }
     }
 
+    type TPopulatedVendorUser = {
+        _id?: unknown;
+        name?: string;
+        email?: string;
+        status?: string;
+        isDeleted?: boolean;
+    };
+
+    type TInventoryListing = {
+        seller?: {
+            vendor?: TPopulatedVendorUser | string | unknown;
+            price?: number;
+            quantity?: number;
+            isStock?: boolean;
+            fulfillmentBy?: string;
+            shippingTime?: number;
+            isBuyBoxWinner?: boolean;
+        };
+    };
+
+    const formatVendorSummary = (listing: TInventoryListing | null) => {
+        if (!listing?.seller) return null;
+        const rawVendor = listing.seller.vendor;
+        const vendorObj =
+            rawVendor && typeof rawVendor === "object" && "_id" in rawVendor
+                ? (rawVendor as TPopulatedVendorUser)
+                : null;
+        const vendorId = vendorObj?._id ?? rawVendor ?? null;
+        if (!vendorId) return null;
+
+        return {
+            _id: vendorId,
+            name: vendorObj?.name || listing.seller.fulfillmentBy || "",
+            email: vendorObj?.email || "",
+            fulfillmentBy: listing.seller.fulfillmentBy || vendorObj?.name || "",
+            isBuyBoxWinner: Boolean(listing.seller.isBuyBoxWinner),
+        };
+    };
+
     // 3. Map into enriched variant ranking objects
     return rankings.map((r: any) => {
         const variantDoc = r.variant || {};
         const productDoc = r.product || {};
         const vIdStr = (variantDoc._id || r.variant)?.toString() || "";
 
-        const listings = listingsByVariantId.get(vIdStr) || [];
-        const buyBoxWinner = listings.find((l: any) => l.seller?.isBuyBoxWinner === true);
-        let lowestPriceListing: any = null;
-        for (const l of listings) {
-            if (!lowestPriceListing || l.seller.price < lowestPriceListing.seller.price) {
+        const listings = (listingsByVariantId.get(vIdStr) || []) as TInventoryListing[];
+        const activeListings = listings.filter((l) => {
+            const rawVendor = l.seller?.vendor;
+            if (rawVendor && typeof rawVendor === "object") {
+                const vendorObj = rawVendor as TPopulatedVendorUser;
+                return (
+                    !vendorObj.isDeleted &&
+                    vendorObj.status !== "SUSPENDED" &&
+                    vendorObj.status !== "BLOCKED"
+                );
+            }
+            return true;
+        });
+        const candidateListings = activeListings.length > 0 ? activeListings : listings;
+
+        const buyBoxWinnerListing =
+            activeListings.find((l) => l.seller?.isBuyBoxWinner === true) || null;
+        let lowestPriceListing: TInventoryListing | null = null;
+        for (const l of candidateListings) {
+            const priceVal = l.seller?.price ?? Infinity;
+            const lowestPriceVal = lowestPriceListing?.seller?.price ?? Infinity;
+            if (!lowestPriceListing || priceVal < lowestPriceVal) {
                 lowestPriceListing = l;
             }
         }
-        const selectedListing = buyBoxWinner || lowestPriceListing;
+        const selectedListing = buyBoxWinnerListing || lowestPriceListing;
         const price = selectedListing?.seller?.price ?? variantDoc.price ?? null;
+
+        const selectedVendor = formatVendorSummary(selectedListing);
+        const vendorId = selectedVendor?._id ?? null;
+
+        const buyBoxVendor = formatVendorSummary(buyBoxWinnerListing);
+        const buyBoxWinnerInfo =
+            buyBoxWinnerListing && buyBoxVendor
+                ? {
+                      vendor: {
+                          _id: buyBoxVendor._id,
+                          name: buyBoxVendor.name,
+                          email: buyBoxVendor.email,
+                      },
+                      vendorId: buyBoxVendor._id,
+                      price: buyBoxWinnerListing.seller?.price ?? null,
+                      quantity: buyBoxWinnerListing.seller?.quantity ?? null,
+                      isStock: buyBoxWinnerListing.seller?.isStock ?? true,
+                      fulfillmentBy: buyBoxVendor.fulfillmentBy,
+                      shippingTime: buyBoxWinnerListing.seller?.shippingTime ?? null,
+                      isBuyBoxWinner: true,
+                  }
+                : null;
 
         const reviewInfo = ratingsMap.get(vIdStr) || {
             averageRating: variantDoc.rating ?? 0,
@@ -495,7 +576,11 @@ const enrichRankingVariants = async (rankings: any[]) => {
             images: variantDoc.images?.length ? variantDoc.images : (productDoc.images || []),
             attributes: variantDoc.attributes || [],
             isBuyBoxEligible: variantDoc.isBuyBoxEligible ?? false,
+            isBuyBoxWinner: Boolean(buyBoxWinnerListing),
             price,
+            vendorId,
+            vendor: selectedVendor,
+            buyBoxWinner: buyBoxWinnerInfo,
             rating: reviewInfo.averageRating,
             totalReviews: reviewInfo.totalReviews,
             department: deptDoc,
