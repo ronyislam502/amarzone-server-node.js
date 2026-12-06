@@ -22,6 +22,8 @@ import sendEmail from "../../utilities/sendEmail";
 import { invoiceQueue } from "../../redis/invoice.queue";
 import { Payment } from "../payment/payment.model";
 import { Customer } from "../customer/customer.model";
+import { Dispute } from "../dispute/dispute.model";
+import { DECISION_TYPE, DISPUTE_STATUS } from "../dispute/dispute.interface";
 
 const createOrderIntoDB = async (user: JwtPayload, payload: Partial<TOrder>) => {
     const isUserExists = await User.isUserExistsByEmail(user.email);
@@ -675,7 +677,11 @@ const updateOrderInDB = async (user: JwtPayload, id: string, payload: Partial<TT
     return updatedOrder;
 };
 
-const orderRefundFromDB = async (user: JwtPayload, id: string) => {
+const orderRefundFromDB = async (
+    user: JwtPayload,
+    id: string,
+    options?: { refundReason?: string }
+) => {
     const isUser = await User.isUserExistsByEmail(user?.email);
     if (!isUser) {
         throw new AppError(httpStatus.NOT_FOUND, "User not found");
@@ -711,7 +717,6 @@ const orderRefundFromDB = async (user: JwtPayload, id: string) => {
     }
 
     // Resolve Stripe transaction identifier
-
     const customerRefundAmount = order.totalPrice;
     let vendorCharge = 0;
     let vendorProfit = 0;
@@ -724,7 +729,7 @@ const orderRefundFromDB = async (user: JwtPayload, id: string) => {
         vendorCharge = 0;
         vendorProfit = 0;
     } else if (userRole === USER_ROLE.CUSTOMER) {
-        // 2. Customer-initiated refund before shipping:
+        // 2. Customer-initiated refund before shipping, or after dispute refund approval:
         const customerId = (order.customer as any)?._id?.toString() || order.customer?.toString();
         if (customerId !== isUser._id.toString()) {
             throw new AppError(httpStatus.FORBIDDEN, "You are not authorized to refund this order");
@@ -736,10 +741,19 @@ const orderRefundFromDB = async (user: JwtPayload, id: string) => {
             ) || Boolean(order.tracking?.shippedAt);
 
         if (isShipped) {
-            throw new AppError(
-                httpStatus.BAD_REQUEST,
-                "Customer cannot request a refund after the order has been shipped. Please submit a dispute request."
-            );
+            const approvedRefundDispute = await Dispute.findOne({
+                order: order._id,
+                customer: isUser._id,
+                status: DISPUTE_STATUS.RESOLVED,
+                decision: DECISION_TYPE.REFUNDED,
+            });
+
+            if (!approvedRefundDispute) {
+                throw new AppError(
+                    httpStatus.BAD_REQUEST,
+                    "Customer cannot request a refund after the order has been shipped. Please submit a dispute request."
+                );
+            }
         }
 
         // Customer receives full refund, vendor is not charged any additional fee or commission.
@@ -768,30 +782,57 @@ const orderRefundFromDB = async (user: JwtPayload, id: string) => {
         throw new AppError(httpStatus.FORBIDDEN, "You are not authorized to refund this order");
     }
 
-    // Trigger Stripe Refund Process
-    let stripeRefund: Stripe.Refund;
-    try {
-        const refundParams: Stripe.RefundCreateParams = {
-            amount: Math.round(customerRefundAmount * 100), // Stripe expects cents
-            reason: "requested_by_customer",
-            metadata: {
-                orderId: order._id.toString(),
-                orderNo: order.orderNo,
-                refundInitiatorRole: userRole,
-                refundInitiatorId: isUser._id.toString(),
-                vendorCharge: vendorCharge.toString(),
-                vendorProfit: vendorProfit.toString(),
-                customerRefundAmount: customerRefundAmount.toString(),
-            },
-        };
+    const existingPayment = await Payment.findOne({ orderId: order._id });
+    const orderWithTx = order as TOrder & { transactionId?: string };
+    const stripePaymentIntentId = [
+        orderWithTx.transactionId,
+        existingPayment?.transactionId,
+        existingPayment?.paymentGatewayData?.payment_intent,
+        existingPayment?.paymentGatewayData?.id,
+    ].find((val): val is string => typeof val === "string" && val.startsWith("pi_"));
 
-        stripeRefund = await stripe.refunds.create(refundParams);
-    } catch (stripeErr: any) {
-        throw new AppError(
-            httpStatus.BAD_REQUEST,
-            `Stripe refund failed: ${stripeErr.message || "Payment gateway rejected refund"}`
-        );
+    const stripeChargeId = [
+        existingPayment?.paymentGatewayData?.latest_charge,
+        existingPayment?.paymentGatewayData?.charge,
+        existingPayment?.paymentGatewayData?.id,
+    ].find((val): val is string => typeof val === "string" && val.startsWith("ch_"));
+
+    // Trigger Stripe Refund Process when backed by a Stripe payment intent / charge
+    let stripeRefund: Stripe.Refund | null = null;
+    let refundId = `re_internal_${order.orderNo}_${Date.now()}`;
+    let stripeRefundStatus = "succeeded";
+
+    if (stripePaymentIntentId || stripeChargeId) {
+        try {
+            const refundParams: Stripe.RefundCreateParams = {
+                amount: Math.round(customerRefundAmount * 100), // Stripe expects cents
+                reason: "requested_by_customer",
+                ...(stripePaymentIntentId
+                    ? { payment_intent: stripePaymentIntentId }
+                    : { charge: stripeChargeId }),
+                metadata: {
+                    orderId: order._id.toString(),
+                    orderNo: order.orderNo,
+                    refundInitiatorRole: userRole,
+                    refundInitiatorId: isUser._id.toString(),
+                    vendorCharge: vendorCharge.toString(),
+                    vendorProfit: vendorProfit.toString(),
+                    customerRefundAmount: customerRefundAmount.toString(),
+                },
+            };
+
+            stripeRefund = await stripe.refunds.create(refundParams);
+            refundId = stripeRefund.id;
+            stripeRefundStatus = stripeRefund.status || "succeeded";
+        } catch (stripeErr: any) {
+            throw new AppError(
+                httpStatus.BAD_REQUEST,
+                `Stripe refund failed: ${stripeErr.message || "Payment gateway rejected refund"}`
+            );
+        }
     }
+
+    const resolvedReason = options?.refundReason || `Refund initiated by ${userRole}`;
 
     // Database update in an atomic transaction
     const dbSession = await mongoose.startSession();
@@ -807,15 +848,15 @@ const orderRefundFromDB = async (user: JwtPayload, id: string) => {
                     paymentStatus: PAYMENT_STATUS.REFUNDED,
                     vendorAmount: vendorProfit,
                     refund: {
-                        refundId: stripeRefund.id,
+                        refundId,
                         refundAmount: customerRefundAmount,
                         vendorCharge,
                         vendorProfit,
                         refundedBy: isUser._id,
                         refundInitiatorRole: userRole,
-                        refundReason: `Refund initiated by ${userRole}`,
+                        refundReason: resolvedReason,
                         refundedAt: new Date(),
-                        stripeRefundStatus: stripeRefund.status,
+                        stripeRefundStatus,
                     },
                 },
             },
@@ -823,20 +864,26 @@ const orderRefundFromDB = async (user: JwtPayload, id: string) => {
         );
 
         await Payment.findOneAndUpdate(
-            { $or: [{ orderId: order._id }] },
+            { orderId: order._id },
             {
                 $set: {
                     status: PAYMENT_STATUS.REFUNDED,
-                    stripeEventId: stripeRefund.id,
+                    stripeEventId: refundId,
                     paymentGatewayData: {
-                        refundId: stripeRefund.id,
+                        refundId,
                         refundAmount: customerRefundAmount,
                         vendorCharge,
                         vendorProfit,
                         refundInitiatorRole: userRole,
                         refundedBy: isUser._id,
-                        stripeRefund,
+                        ...(stripeRefund ? { stripeRefund } : {}),
                     },
+                },
+                $setOnInsert: {
+                    orderId: order._id,
+                    transactionId: existingPayment?.transactionId || refundId,
+                    amount: order.totalPrice,
+                    currency: "usd",
                 },
             },
             { session: dbSession, upsert: true }
@@ -882,7 +929,9 @@ const orderRefundFromDB = async (user: JwtPayload, id: string) => {
             orderId: order._id,
             orderNo: order.orderNo,
             refundAmount: customerRefundAmount,
-            message: `Your payment of $${customerRefundAmount} for order #${order.orderNo} has been refunded via Stripe.`,
+            message: stripeRefund
+                ? `Your payment of $${customerRefundAmount} for order #${order.orderNo} has been refunded via Stripe.`
+                : `Your payment of $${customerRefundAmount} for order #${order.orderNo} has been refunded.`,
         });
 
         await NotificationServices.createNotificationIntoDB({
@@ -925,12 +974,12 @@ const orderRefundFromDB = async (user: JwtPayload, id: string) => {
     return {
         order: updatedOrder,
         refund: {
-            refundId: stripeRefund.id,
+            refundId,
             refundAmount: customerRefundAmount,
             vendorCharge,
             vendorProfit,
             refundInitiatorRole: userRole,
-            stripeStatus: stripeRefund.status,
+            stripeStatus: stripeRefundStatus,
         },
     };
 };

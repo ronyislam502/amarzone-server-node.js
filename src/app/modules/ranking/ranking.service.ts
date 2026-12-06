@@ -16,8 +16,6 @@ import httpStatus from "http-status";
  */
 const recalculateAllBSR = async () => {
     try {
-        console.log("[Ranking Service] Starting Product Variant BSR recalculation (Global, Department, Category)...");
-
         // 1. Aggregate sales metrics per variant from completed/delivered orders
         const thirtyDaysAgo = new Date();
         thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
@@ -280,10 +278,6 @@ const recalculateAllBSR = async () => {
         for (const [catId, bSellerIds] of categoryBestSellersMap.entries()) {
             emitCategoryBestSellerUpdated(catId, bSellerIds);
         }
-
-        console.log(
-            `[Ranking Service] Successfully recalculated Global, Department, and Category BSR for ${scoredVariants.length} variants across ${categoryMap.size} categories and ${departmentMap.size} departments.`
-        );
 
         return {
             totalVariantsRanked: scoredVariants.length,

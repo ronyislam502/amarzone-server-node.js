@@ -251,7 +251,6 @@ const getVendorHealthFromDB = async (user: JwtPayload) => {
 
 const recalculateAllVendorsHealth = async () => {
     const vendors = await User.find({ role: "VENDOR" });
-    console.log(`[Health Service] Recalculating health for ${vendors.length} vendors...`);
 
     const results = [];
     for (const vendor of vendors) {

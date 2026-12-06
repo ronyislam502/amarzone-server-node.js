@@ -17,11 +17,22 @@ const createDisputeZodSchema = z.object({
 });
 
 const updateDisputeZodSchema = z.object({
-  body: z.object({
-    status: z.enum(Object.keys(DISPUTE_STATUS) as [string, ...string[]], {
-      required_error: "Status is required",
+  body: z
+    .object({
+      status: z
+        .enum([
+          ...(Object.keys(DISPUTE_STATUS) as [string, ...string[]]),
+          DECISION_TYPE.REFUNDED,
+        ])
+        .optional(),
+      decision: z
+        .enum(Object.keys(DECISION_TYPE) as [string, ...string[]])
+        .optional(),
+      notes: z.string().min(5, "Notes must be at least 5 characters").optional(),
+    })
+    .refine((data) => Boolean(data.status || data.decision), {
+      message: "Status or decision is required",
     }),
-  }),
 });
 
 const createDisputeDecisionZodSchema = z.object({
