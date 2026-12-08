@@ -29,13 +29,3 @@ export type TDispute = {
   decision?: TDecisionType;
   notes?: string;
 };
-
-export type TCreateDispute = Pick<TDispute, "order" | "reason" | "details"> & {
-  evidenceUrls?: string[];
-};
-
-export type TUpdateDispute = {
-  status?: TDisputeStatus | typeof DECISION_TYPE.REFUNDED;
-  decision?: TDecisionType;
-  notes?: string;
-};

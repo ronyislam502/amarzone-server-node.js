@@ -3,8 +3,8 @@ import { Types } from "mongoose";
 import {
   DECISION_TYPE,
   DISPUTE_STATUS,
-  TCreateDispute,
-  TUpdateDispute,
+  TDispute,
+  TDisputeStatus,
 } from "./dispute.interface";
 import { User } from "../user/user.model";
 import AppError from "../../errors/AppError";
@@ -71,7 +71,12 @@ const executeOrderRefundForDispute = async (
 
 const createDisputeIntoDB = async (
   user: JwtPayload,
-  payload: TCreateDispute
+  payload: {
+    order: TDispute["order"] | string;
+    reason: TDispute["reason"];
+    details: TDispute["details"];
+    evidenceUrls?: TDispute["evidenceUrls"];
+  }
 ) => {
   const isUser = await User.isUserExistsByEmail(user.email);
   if (!isUser) {
@@ -197,7 +202,9 @@ const allDisputesByUserFromDB = async (
 const updateDisputeIntoDB = async (
   user: JwtPayload,
   id: string,
-  payload: TUpdateDispute
+  payload: Partial<Pick<TDispute, "decision" | "notes">> & {
+    status?: TDisputeStatus | typeof DECISION_TYPE.REFUNDED;
+  }
 ) => {
   if (!Types.ObjectId.isValid(id)) {
     throw new AppError(httpStatus.BAD_REQUEST, "Invalid dispute ID");
