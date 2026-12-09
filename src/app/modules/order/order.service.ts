@@ -716,20 +716,35 @@ const orderRefundFromDB = async (
         );
     }
 
-    // Resolve Stripe transaction identifier
-    const customerRefundAmount = order.totalPrice;
-    let vendorCharge = 0;
-    let vendorProfit = 0;
+    // Financial & Commission Calculations:
+    // On creation (createOrderIntoDB), website takes 15% commission and vendor receives 85%.
+    // On refund:
+    // 1. Customer always receives 100% of totalPrice back.
+    // 2. Original 15% website commission is reversed back to 0.
+    // 3. Vendor bears a consistent 5% penalty (0.05 * totalPrice) regardless of initiator (Vendor, Admin, etc.),
+    //    deducted against the original order's createdAt month (and overall total profit via vendorAmount).
+    const customerRefundAmount = +order.totalPrice.toFixed(2);
+    const originalCommission = +(
+        order.commission !== undefined && order.commission !== null
+            ? order.commission
+            : order.totalPrice * 0.15
+    ).toFixed(2);
+    const reversedCommission = originalCommission;
+    const vendorCharge = +(order.totalPrice * 0.05).toFixed(2);
+    const vendorProfit = -vendorCharge;
+    const orderCreatedAt = (order as TOrder & { createdAt?: Date }).createdAt
+        ? new Date((order as TOrder & { createdAt?: Date }).createdAt as Date)
+        : new Date();
+    const orderMonth = `${orderCreatedAt.getUTCFullYear()}-${String(
+        orderCreatedAt.getUTCMonth() + 1
+    ).padStart(2, "0")}`;
     const userRole = isUser.role;
 
-    // Refund Rules based on initiator role:
+    // Authorization Rules based on initiator role (5% penalty & 15% commission reversal apply consistently):
     if (userRole === USER_ROLE.ADMIN || userRole === USER_ROLE.SUPER_ADMIN) {
-        // 1. Admin-initiated refund:
-        // Customer receives full refund, vendor is not charged any additional fee or commission.
-        vendorCharge = 0;
-        vendorProfit = 0;
+        // Admin / Super Admin-initiated refund
     } else if (userRole === USER_ROLE.CUSTOMER) {
-        // 2. Customer-initiated refund before shipping, or after dispute refund approval:
+        // Customer-initiated refund before shipping, or after dispute refund approval:
         const customerId = (order.customer as any)?._id?.toString() || order.customer?.toString();
         if (customerId !== isUser._id.toString()) {
             throw new AppError(httpStatus.FORBIDDEN, "You are not authorized to refund this order");
@@ -755,12 +770,8 @@ const orderRefundFromDB = async (
                 );
             }
         }
-
-        // Customer receives full refund, vendor is not charged any additional fee or commission.
-        vendorCharge = 0;
-        vendorProfit = 0;
     } else if (userRole === USER_ROLE.VENDOR) {
-        // 3. Vendor-initiated refund:
+        // Vendor-initiated refund:
         const vendorId = (order.vendor as any)?._id?.toString() || order.vendor?.toString();
         let isAuthorizedVendor = vendorId === isUser._id.toString();
 
@@ -774,10 +785,6 @@ const orderRefundFromDB = async (
         if (!isAuthorizedVendor) {
             throw new AppError(httpStatus.FORBIDDEN, "You are not authorized to refund this order");
         }
-
-        // 5% charge of the order's total price deducted from vendor's profit/vendor amount
-        vendorCharge = +(order.totalPrice * 0.05).toFixed(2);
-        vendorProfit = -vendorCharge;
     } else {
         throw new AppError(httpStatus.FORBIDDEN, "You are not authorized to refund this order");
     }
@@ -815,9 +822,12 @@ const orderRefundFromDB = async (
                     orderNo: order.orderNo,
                     refundInitiatorRole: userRole,
                     refundInitiatorId: isUser._id.toString(),
+                    originalCommission: originalCommission.toString(),
+                    reversedCommission: reversedCommission.toString(),
                     vendorCharge: vendorCharge.toString(),
                     vendorProfit: vendorProfit.toString(),
                     customerRefundAmount: customerRefundAmount.toString(),
+                    orderMonth,
                 },
             };
 
@@ -846,12 +856,14 @@ const orderRefundFromDB = async (
                 $set: {
                     status: ORDER_STATUS.REFUNDED,
                     paymentStatus: PAYMENT_STATUS.REFUNDED,
+                    commission: 0,
                     vendorAmount: vendorProfit,
                     refund: {
                         refundId,
                         refundAmount: customerRefundAmount,
                         vendorCharge,
                         vendorProfit,
+                        reversedCommission,
                         refundedBy: isUser._id,
                         refundInitiatorRole: userRole,
                         refundReason: resolvedReason,
@@ -872,8 +884,11 @@ const orderRefundFromDB = async (
                     paymentGatewayData: {
                         refundId,
                         refundAmount: customerRefundAmount,
+                        originalCommission,
+                        reversedCommission,
                         vendorCharge,
                         vendorProfit,
+                        orderMonth,
                         refundInitiatorRole: userRole,
                         refundedBy: isUser._id,
                         ...(stripeRefund ? { stripeRefund } : {}),
@@ -947,16 +962,20 @@ const orderRefundFromDB = async (
 
     try {
         const vendorIdStr = (order.vendor as any)?._id?.toString() || order.vendor?.toString();
-        const vendorMsg =
+        const initiatorLabel =
             userRole === USER_ROLE.VENDOR
-                ? `Order #${order.orderNo} was refunded by you. A 5% penalty fee ($${vendorCharge}) was deducted from your vendor earnings.`
-                : `Order #${order.orderNo} has been refunded ($${customerRefundAmount}). No penalty fee was charged to your account.`;
+                ? "by you"
+                : `by ${userRole.toLowerCase().replace(/_/g, " ")}`;
+        const vendorMsg = `Order #${order.orderNo} was refunded ${initiatorLabel}. The 15% website commission ($${reversedCommission}) was reversed, and a 5% penalty fee ($${vendorCharge}) was deducted from your ${orderMonth} profit and total profit.`;
 
         emitNotification(`vendor:${vendorIdStr}`, "order_refunded", {
             orderId: order._id,
             orderNo: order.orderNo,
+            originalCommission,
+            reversedCommission,
             vendorCharge,
             vendorProfit,
+            orderMonth,
             message: vendorMsg,
         });
 
@@ -976,8 +995,11 @@ const orderRefundFromDB = async (
         refund: {
             refundId,
             refundAmount: customerRefundAmount,
+            originalCommission,
+            reversedCommission,
             vendorCharge,
             vendorProfit,
+            orderMonth,
             refundInitiatorRole: userRole,
             stripeStatus: stripeRefundStatus,
         },
