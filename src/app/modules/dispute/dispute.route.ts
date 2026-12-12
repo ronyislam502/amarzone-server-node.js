@@ -20,7 +20,7 @@ router.get(
 );
 
 router.post(
-  "/",
+  "/create-dispute",
   auth(USER_ROLE.CUSTOMER),
   validateRequest(DisputeValidations.createDisputeZodSchema),
   DisputeControllers.createDispute
