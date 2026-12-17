@@ -26,10 +26,4 @@ router.patch(
   FraudControllers.updateFraudStatus
 );
 
-router.post(
-  "/evaluate",
-  auth(USER_ROLE.ADMIN, USER_ROLE.SUPER_ADMIN),
-  FraudControllers.evaluateFraudRisk
-);
-
 export const FraudRoutes = router;
